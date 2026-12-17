@@ -1242,6 +1242,7 @@
       : "Simula una venta a mercado con el precio actual";
     const marketUrl = `https://account.bitvavo.com/markets/${encodeURIComponent(p.symbol)}`;
     const deltaPct = (v) => (isNum(v) ? fmtPct(v, 2, false) : "—");
+    const priceCls = (text) => (String(text).length > 10 ? "long" : "");
     const expProfit = (isNum(p.quantity) && isNum(p.entry_price) && isNum(p.take_profit))
       ? (Number(p.take_profit) - Number(p.entry_price)) * Number(p.quantity)
       : null;
@@ -1267,17 +1268,17 @@
         <div class="pos-prices">
           <div class="pos-price pos-price-market">
             <span class="pos-price-label">Mercado</span>
-            <strong>${fmtPrice(p.mark_price)}</strong>
+            <strong class="${priceCls(fmtPrice(p.mark_price))}">${fmtPrice(p.mark_price)}</strong>
             <small>${esc(pq)} · ${esc(relativeTime(p.mark_updated_at))}</small>
           </div>
           <div class="pos-price pos-price-entry">
             <span class="pos-price-label">Entrada</span>
-            <strong>${fmtPrice(p.entry_price)}</strong>
+            <strong class="${priceCls(fmtPrice(p.entry_price))}">${fmtPrice(p.entry_price)}</strong>
             <small>${esc(pq)} · precio de compra</small>
           </div>
           <div class="pos-price pos-price-target">
             <span class="pos-price-label">Objetivo</span>
-            <strong>${fmtPrice(p.take_profit)}</strong>
+            <strong class="${priceCls(fmtPrice(p.take_profit))}">${fmtPrice(p.take_profit)}</strong>
             <small>${esc(pq)} · precio de venta</small>
           </div>
         </div>
@@ -1311,8 +1312,8 @@
           <div class="pos-metric"><span>Máximo favorable</span><strong>${fmtPrice(p.highest_price)}</strong></div>
           <div class="pos-metric"><span>Trailing stop</span><strong>${p.trailing_stop_pct > 0 ? `${fmtPct(p.trailing_stop_pct, 2, false)} · BE ${fmtNum(p.breakeven_at_r, 2, 2)}R` : "Desactivado"}</strong></div>
           <div class="pos-metric"><span>Riesgo inicial</span><strong>${fmtMoneyQuote(p.initial_risk_quote, pq)}</strong></div>
-          <div class="pos-metric"><span>Ganancia esperada (TP)</span><strong class="pos">${expProfit !== null ? esc(fmtMoneyQuote(expProfit, pq)) : "—"}</strong></div>
-          <div class="pos-metric"><span>Pérdida esperada (SL)</span><strong class="neg">${expLoss !== null ? esc(fmtMoneyQuote(expLoss, pq)) : "—"}</strong></div>
+          <div class="pos-metric"><span>Ganancia esperada (TP)</span><strong class="pos ${priceCls(expProfit !== null ? fmtMoneyQuote(expProfit, pq) : "")}">${expProfit !== null ? esc(fmtMoneyQuote(expProfit, pq)) : "—"}</strong></div>
+          <div class="pos-metric"><span>Pérdida esperada (SL)</span><strong class="neg ${priceCls(expLoss !== null ? fmtMoneyQuote(expLoss, pq) : "")}">${expLoss !== null ? esc(fmtMoneyQuote(expLoss, pq)) : "—"}</strong></div>
         </div>
         ${reasons ? `<div class="pos-reasons">${reasons}</div>` : ""}
         <div class="pos-foot">
