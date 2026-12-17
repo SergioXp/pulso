@@ -115,6 +115,7 @@ API de Bitvavo v2 (públicos: markets, ticker/24h, candles, book;
 | **Comprador** | `src/agents/buyer.rs` | Revalida límites y saldo, comprueba reconciliación, pausa automática, enfriamiento por símbolo, spread y deslizamiento contra el libro real y ejecuta. En paper simula la orden contra bids/asks; en live envía una orden `MARKET` real a Bitvavo. En pausa rechaza compras nuevas. |
 | **Vigilante de ventas** | `src/agents/sell_monitor.rs` | Revisa cada `SELL_CHECK_INTERVAL_SECS` las cotizaciones de las posiciones abiertas. Dispara stop, objetivo y trailing con el **bid**; la marca y el PnL usan el último precio. Sigue funcionando en pausa y registra el enfriamiento tras stop loss. |
 | **Reconciliación** | `src/agents/reconcile.rs` | Solo en modo live: compara las posiciones locales con los saldos reales (disponible + bloqueado) y las órdenes abiertas de Bitvavo al arrancar y cada `RECONCILE_INTERVAL_SECS`. Si no coinciden, bloquea compras nuevas y avisa; el vigilante de ventas sigue activo. |
+| **Agente de riesgo** | `src/agents/risk_monitor.rs` | Agente independiente del dashboard: calcula la cartera a mercado, publica el snapshot que usan los límites de cartera, mide el capital operativo solo por PnL (capital inicial + realizado + abierto neto, sin depósitos ni retiradas) y aplica la pausa automática por pérdida diaria o drawdown. |
 | **Logger** | `src/agents/logger.rs` | Emite eventos a consola y `logs/trading-AAAA-MM-DD.jsonl`. |
 
 ## Modo papel y modo live
@@ -180,7 +181,7 @@ Al arrancar se levanta un servidor local en `http://127.0.0.1:8787` (configurabl
 
 - **Resumen:** capital, saldo, posiciones, PnL, KPIs, curva de capital, rendimiento y posiciones abiertas. Incluye estado activo/en pausa, último escaneo, próximo escaneo con cuenta atrás, estado de la reconciliación live, pausa automática por riesgo y botón de emergencia en la barra superior.
 - **Posiciones:** tarjetas con recuadros separados de mercado, entrada y objetivo; barra de posición entre stop y objetivo; avance desde la entrada hasta el objetivo; trailing, comisiones, PnL, motivos, enlace **Ver cotización ↗** a la página del par en Bitvavo y botón **Cerrar posición** para cerrar manualmente; wallet (simulada o real según modo).
-- **Mercado:** tarjetas con último escaneo, próximo escaneo, tickers, elegibles/candidatos y universo analizado; tabla detallada con indicadores y decisión del filtro.
+- **Mercado:** tarjetas con último escaneo, próximo escaneo, tickers, elegibles/candidatos y universo analizado; tabla detallada con indicadores, columna **Liquidez** (ranking scanner 0–1, 60 % volumen 24 h + 40 % calidad de spread) y decisión del filtro.
 - **Operaciones:** histórico cerrado con desglose, exportación CSV y trazabilidad.
 - **Latencia API:** métricas reales por endpoint y últimas llamadas (incluye llamadas privadas en live).
 - **Registro:** eventos filtrables por nivel, agente y texto.
@@ -386,7 +387,7 @@ logs/
 ## Dónde personalizar
 
 - Indicadores y puntuación: `src/indicators.rs`, `src/agents/analyzer.rs`.
-- Scanner, filtro, comprador y reconciliación: `src/agents/{scanner,filter,buyer,sell_monitor,reconcile}.rs`.
+- Scanner, filtro, comprador, reconciliación y agente de riesgo: `src/agents/{scanner,filter,buyer,sell_monitor,reconcile,risk_monitor}.rs`.
 - Brokers: `src/exchange/paper.rs` y `src/exchange/live.rs` (Bitvavo privado).
 - Pausa: `src/control.rs`.
 - Dashboard y UI: `src/dashboard/mod.rs` y `src/dashboard/assets/`.
