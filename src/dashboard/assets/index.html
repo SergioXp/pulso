@@ -1,0 +1,921 @@
+<!doctype html>
+<html lang="es" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Pulso · Bitvavo Paper</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="#" data-view-link="overview" aria-label="Pulso, panel de control">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 40 40" fill="none"><rect width="40" height="40" rx="12" fill="url(#brandGrad)"/><path d="M8 22h6.2l3.6-9.5 4.8 16 3.4-6.5H32" stroke="white" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><defs><linearGradient id="brandGrad" x1="0" y1="0" x2="40" y2="40"><stop stop-color="#9b8cff"/><stop offset="1" stop-color="#4f46e5"/></linearGradient></defs></svg>
+        </span>
+        <span class="brand-text">
+          <strong>Pulso</strong>
+          <small id="brand-sub">Bitvavo · Paper</small>
+        </span>
+      </a>
+
+      <nav class="nav" id="nav" aria-label="Secciones del panel">
+        <button class="nav-item active" data-view="overview" aria-current="page">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+          <span>Resumen</span>
+        </button>
+        <button class="nav-item" data-view="positions">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h18M3 12h18M3 17h18"/><circle cx="8" cy="7" r="2" fill="currentColor" stroke="none"/><circle cx="16" cy="12" r="2" fill="currentColor" stroke="none"/><circle cx="10" cy="17" r="2" fill="currentColor" stroke="none"/></svg>
+          <span>Posiciones</span>
+          <span class="nav-badge" id="nav-positions">0</span>
+        </button>
+        <button class="nav-item" data-view="market">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l5-6 4 3 5-8 4 4"/><path d="M3 21h18"/></svg>
+          <span>Mercado</span>
+          <span class="nav-badge subtle" id="nav-market">0</span>
+        </button>
+        <button class="nav-item" data-view="trades">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h13l-3-3M20 17H7l3 3"/><path d="M4 12h16"/></svg>
+          <span>Operaciones</span>
+          <span class="nav-badge subtle" id="nav-trades">0</span>
+        </button>
+        <button class="nav-item" data-view="learning">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6l-5 8a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-8V3"/><path d="M7.5 15h9"/></svg>
+          <span>Aprendizaje</span>
+        </button>
+        <button class="nav-item" data-view="api">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="4"/></svg>
+          <span>Latencia API</span>
+        </button>
+        <button class="nav-item" data-view="events">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3V6a2 2 0 0 1 2-2Z"/><path d="M8 9h8M8 13h5"/></svg>
+          <span>Registro</span>
+          <span class="nav-badge danger hidden" id="nav-errors">0</span>
+        </button>
+        <button class="nav-item" data-view="config">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+          <span>Configuración</span>
+        </button>
+        <button class="nav-item" data-view="help">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.2a2.6 2.6 0 1 1 4.2 2.1c-.9.6-1.7 1.1-1.7 2.4"/><path d="M12 17h.01"/></svg>
+          <span>Ayuda</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="mode-card" id="mode-card">
+          <div class="mode-card-top">
+            <span class="mode-dot"></span>
+            <strong id="mode-title">Modo papel</strong>
+            <span class="mini-tag" id="mode-tag">SEGURO</span>
+          </div>
+          <p id="mode-desc">Datos reales de Bitvavo. Sin claves API, sin órdenes reales y sin dinero real.</p>
+          <div class="mode-card-meta"><span>Comisión</span><strong id="sidebar-fee">0,05 % / lado</strong></div>
+        </div>
+        <div class="conn-status" id="conn-status">
+          <span class="conn-dot"></span>
+          <div><strong id="conn-text">Conectando…</strong><small id="conn-sub">Esperando datos del bot</small></div>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="topbar-title">
+          <div class="eyebrow" id="page-eyebrow">Panel general</div>
+          <h1 id="page-title">Resumen</h1>
+        </div>
+        <div class="topbar-actions">
+          <div class="status-pill" id="bot-pill">
+            <span class="pulse-dot"></span>
+            <span id="bot-pill-text">Cargando…</span>
+          </div>
+          <button class="btn pause-btn" id="pause-btn" type="button" title="Pausar escaneos y compras nuevas" aria-label="Pausar escaneos y compras nuevas" disabled>
+            <svg class="icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+            <svg class="icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5-11-6.5Z"/></svg>
+            <span id="pause-btn-text">Pausar</span>
+          </button>
+          <span class="chip" id="exchange-chip">Bitvavo</span>
+          <span class="chip accent" id="quote-chip">USDC</span>
+          <button class="icon-btn" type="button" title="Abrir la guía de ayuda" aria-label="Abrir la guía de ayuda" data-goto="help">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.2a2.6 2.6 0 1 1 4.2 2.1c-.9.6-1.7 1.1-1.7 2.4"/><path d="M12 17h.01"/></svg>
+          </button>
+          <button class="icon-btn" id="refresh-btn" type="button" title="Actualizar ahora" aria-label="Actualizar ahora">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+          </button>
+          <button class="icon-btn" id="theme-btn" type="button" title="Cambiar tema" aria-label="Cambiar tema">
+            <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+            <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+          </button>
+          <button class="btn ghost" id="export-btn" type="button" title="Descargar una foto JSON de toda la información">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></svg>
+            <span>Exportar JSON</span>
+          </button>
+        </div>
+      </header>
+
+      <div class="offline-banner hidden" id="offline-banner">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>
+        <span>Se perdió la conexión con el bot. Se muestran los últimos datos recibidos y se reintenta automáticamente.</span>
+      </div>
+      <div class="reconcile-banner hidden" id="reconcile-banner" role="alert">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>
+        <div><strong id="reconcile-banner-title">Reconciliación live: compras bloqueadas</strong><span id="reconcile-banner-text"></span></div>
+      </div>
+
+      <main class="content">
+        <!-- ================= RESUMEN ================= -->
+        <section class="view active" id="view-overview" aria-labelledby="page-title">
+          <div class="hero-grid">
+            <article class="card hero-card" id="hero-card"></article>
+            <article class="card session-card" id="session-card"></article>
+          </div>
+          <div class="kpi-grid" id="kpi-grid"></div>
+          <div class="chart-grid">
+            <article class="card chart-card">
+              <div class="card-head">
+                <div>
+                  <div class="eyebrow">Evolución</div>
+                  <h2>Curva de capital</h2>
+                </div>
+                <div class="segmented" id="chart-range" role="group" aria-label="Rango de la curva">
+                  <button type="button" data-range="1h">1 h</button>
+                  <button type="button" data-range="24h">24 h</button>
+                  <button type="button" data-range="all" class="active">Todo</button>
+                </div>
+              </div>
+              <div class="chart-wrap" id="equity-chart"></div>
+              <div class="chart-foot">
+                <span class="legend-item"><i class="legend-dot accent"></i>Capital total (cash + posiciones a mercado)</span>
+                <span class="muted" id="chart-meta"></span>
+              </div>
+            </article>
+            <article class="card perf-card" id="performance-card"></article>
+          </div>
+          <div class="section-head">
+            <div>
+              <h2>Posiciones abiertas</h2>
+              <p>Precio de mercado, PnL neto estimado y niveles de salida.</p>
+            </div>
+            <button class="link-btn" type="button" data-goto="positions">Ver todas <span aria-hidden="true">→</span></button>
+          </div>
+          <div class="positions-grid" id="overview-positions"></div>
+        </section>
+
+        <!-- ================= POSICIONES ================= -->
+        <section class="view" id="view-positions" aria-labelledby="page-title">
+          <div class="section-head">
+            <div>
+              <h2>Gestión de posiciones</h2>
+              <p>Cada posición incluye el coste real de entrada, la comisión pagada, el deslizamiento medido, el riesgo inicial y un botón para cerrarla manualmente.</p>
+            </div>
+            <span class="muted" id="positions-summary"></span>
+          </div>
+          <div class="positions-grid" id="positions-full"></div>
+          <article class="card table-card wallet-card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow" id="wallet-eyebrow">Wallet simulada</div>
+                <h2>Saldos por activo</h2>
+              </div>
+              <span class="muted" id="wallet-updated"></span>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead><tr><th>Activo</th><th class="num">Disponible</th><th>Papel</th></tr></thead>
+                <tbody id="wallet-body"></tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <!-- ================= MERCADO ================= -->
+        <section class="view" id="view-market" aria-labelledby="page-title">
+          <div class="scan-grid" id="scan-strip"></div>
+          <article class="card table-card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">Scanner + analizador + filtro</div>
+                <h2>Mercado analizado</h2>
+                <p class="card-sub">Pulsa una fila para ver los motivos del análisis, los indicadores completos y la decisión del filtro.</p>
+              </div>
+              <div class="status-legend" aria-label="Estados">
+                <span class="tag up">Ejecutada</span>
+                <span class="tag accent">Aceptada</span>
+                <span class="tag warn">Rechazada</span>
+                <span class="tag neutral">Analizada</span>
+              </div>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table market-table">
+                <thead>
+                  <tr>
+                    <th>Par</th>
+                    <th class="num">Precio</th>
+                    <th class="num">24 h</th>
+                    <th class="num">Volumen 24 h</th>
+                    <th class="num">Score</th>
+                    <th>Tendencia</th>
+                    <th class="num">RSI</th>
+                    <th class="num">ATR %</th>
+                    <th>Estado</th>
+                  </tr>
+                </thead>
+                <tbody id="market-body"></tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <!-- ================= OPERACIONES ================= -->
+        <section class="view" id="view-trades" aria-labelledby="page-title">
+          <div class="trade-stats" id="trade-stats"></div>
+          <article class="card table-card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">Histórico cerrado</div>
+                <h2>Operaciones realizadas</h2>
+                <p class="card-sub" id="trades-sub">PnL bruto, comisiones, PnL neto y deslizamiento de cada compra y venta simulada.</p>
+              </div>
+              <button class="btn ghost" type="button" id="export-trades">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></svg>
+                <span>Exportar CSV</span>
+              </button>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table trades-table">
+                <thead>
+                  <tr>
+                    <th>Par</th>
+                    <th>Cierre</th>
+                    <th class="num">Entrada</th>
+                    <th class="num">Salida</th>
+                    <th class="num">Cantidad</th>
+                    <th class="num">Comisiones</th>
+                    <th class="num">PnL neto</th>
+                    <th class="num">PnL %</th>
+                    <th>Motivo</th>
+                    <th class="num">Duración</th>
+                  </tr>
+                </thead>
+                <tbody id="trades-body"></tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <!-- ================= API ================= -->
+        <section class="view" id="view-api" aria-labelledby="page-title">
+          <div class="note-card">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
+            <div>
+              <strong>Medición real de cada llamada HTTP</strong>
+              <p>Se cronometra cada petición a la API pública de Bitvavo (incluye red, TLS, espera y descarga). Los datos se guardan en la carpeta de informes (<code>api_metrics.json</code>) y en el informe final de la sesión.</p>
+              <p>Límite de latencia de referencia: <strong>1.000 ms</strong> (aviso desde 700 ms). En el límite de peticiones, el marcador ámbar indica ≤30 % restante y el rojo ≤10 % o límite agotado.</p>
+            </div>
+          </div>
+          <div class="kpi-grid" id="api-stats"></div>
+          <article class="card table-card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">Por endpoint</div>
+                <h2>Latencia y errores</h2>
+              </div>
+              <span class="muted" id="api-since"></span>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Endpoint</th>
+                    <th class="num">Llamadas</th>
+                    <th class="num">Errores</th>
+                    <th class="num">Media</th>
+                    <th class="num">p50</th>
+                    <th class="num">p95</th>
+                    <th class="num">p99</th>
+                    <th class="num">Máx.</th>
+                    <th class="num">Última</th>
+                    <th class="num">Bytes medios</th>
+                    <th>Último estado</th>
+                    <th class="num">Límite restante</th>
+                  </tr>
+                </thead>
+                <tbody id="api-endpoints"></tbody>
+              </table>
+            </div>
+          </article>
+          <article class="card table-card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">Trazas</div>
+                <h2>Llamadas recientes</h2>
+              </div>
+              <span class="muted" id="api-recent-meta"></span>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Hora</th>
+                    <th>Endpoint</th>
+                    <th>Recurso</th>
+                    <th class="num">Latencia</th>
+                    <th>HTTP</th>
+                    <th>Resultado</th>
+                    <th class="num">Bytes</th>
+                    <th class="num">Límite restante</th>
+                  </tr>
+                </thead>
+                <tbody id="api-recent"></tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <!-- ================= REGISTRO ================= -->
+        <section class="view" id="view-events" aria-labelledby="page-title">
+          <article class="card events-card">
+            <div class="events-toolbar">
+              <div class="events-filter-groups">
+                <div class="filter-group" id="event-level-filter" role="group" aria-label="Filtrar por nivel">
+                  <button type="button" class="filter-chip active" data-level="all">Todos</button>
+                  <button type="button" class="filter-chip" data-level="info">Info</button>
+                  <button type="button" class="filter-chip" data-level="warn">Avisos</button>
+                  <button type="button" class="filter-chip" data-level="error">Errores</button>
+                </div>
+                <div class="filter-group" id="event-range-filter" role="group" aria-label="Filtrar por tiempo">
+                  <button type="button" class="filter-chip active" data-range="all">Todo</button>
+                  <button type="button" class="filter-chip" data-range="1h">1h</button>
+                  <button type="button" class="filter-chip" data-range="2h">2h</button>
+                  <button type="button" class="filter-chip" data-range="5h">5h</button>
+                  <button type="button" class="filter-chip" data-range="12h">12h</button>
+                  <button type="button" class="filter-chip" data-range="24h">24h</button>
+                </div>
+              </div>
+              <div class="events-controls">
+                <select id="event-agent" aria-label="Filtrar por agente">
+                  <option value="all">Todos los agentes</option>
+                  <option value="system">Sistema</option>
+                  <option value="scanner">Scanner</option>
+                  <option value="analyzer">Analizador</option>
+                  <option value="filter">Filtro</option>
+                  <option value="buyer">Comprador</option>
+                  <option value="sell_monitor">Vigilante de ventas</option>
+                  <option value="reconcile">Reconciliación</option>
+                  <option value="logger">Logger</option>
+                </select>
+                <div class="search-box">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                  <input id="event-search" type="search" placeholder="Buscar en el registro…" aria-label="Buscar en el registro">
+                </div>
+              </div>
+            </div>
+            <div class="events-meta">
+              <span id="events-count" class="muted"></span>
+              <span class="muted">Las marcas de precio se guardan en el JSONL pero no se muestran aquí para no tapar los eventos importantes.</span>
+            </div>
+            <div class="event-list" id="events-list"></div>
+          </article>
+        </section>
+
+        <!-- ================= APRENDIZAJE ================= -->
+        <section class="view" id="view-learning" aria-labelledby="page-title">
+          <div class="note-card">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
+            <div>
+              <strong>Modo aprendizaje: lanza y revisa generaciones</strong>
+              <p>Desde el panel puedes configurar y lanzar <code>scripts/learning.py</code>: instancias aisladas en modo papel con su propio estado y puerto, sin tocar la instancia activa. Aquí ves el estado, el log y el histórico por generación. Solo se marca como promocionable si supera la validación final contra el perfil por defecto con muestra suficiente; la promoción sigue siendo manual.</p>
+            </div>
+          </div>
+          <div id="learning-content"></div>
+        </section>
+
+        <!-- ================= CONFIGURACIÓN ================= -->
+        <section class="view" id="view-config" aria-labelledby="page-title">
+          <div class="config-tabs" role="tablist" aria-label="Secciones de configuración">
+            <button class="config-tab active" type="button" role="tab" aria-selected="true" data-config-tab="strategy">Estrategia y filtro</button>
+            <button class="config-tab" type="button" role="tab" aria-selected="false" data-config-tab="risk">Riesgo y salidas</button>
+            <button class="config-tab" type="button" role="tab" aria-selected="false" data-config-tab="paper">Paper</button>
+            <button class="config-tab" type="button" role="tab" aria-selected="false" data-config-tab="markets">Mercados</button>
+            <button class="config-tab" type="button" role="tab" aria-selected="false" data-config-tab="exchanges">Exchange</button>
+            <button class="config-tab" type="button" role="tab" aria-selected="false" data-config-tab="system">Conexión y sistema</button>
+            <button class="config-tab" type="button" role="tab" aria-selected="false" data-config-tab="live">Uso real (live)</button>
+          </div>
+          <div class="config-panels">
+            <div class="config-panel active" data-config-panel="strategy" role="tabpanel">
+              <div id="config-content"></div>
+            </div>
+            <div class="config-panel" data-config-panel="risk" role="tabpanel" hidden>
+              <div id="config-risk-content"></div>
+            </div>
+            <div class="config-panel" data-config-panel="paper" role="tabpanel" hidden>
+              <div id="paper-config"></div>
+            </div>
+            <div class="config-panel" data-config-panel="markets" role="tabpanel" hidden>
+              <div id="markets-editor"></div>
+            </div>
+            <div class="config-panel" data-config-panel="exchanges" role="tabpanel" hidden>
+              <div id="exchanges-config"></div>
+            </div>
+            <div class="config-panel" data-config-panel="system" role="tabpanel" hidden>
+              <div id="system-config"></div>
+            </div>
+            <div class="config-panel" data-config-panel="live" role="tabpanel" hidden>
+              <div id="live-config"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= AYUDA ================= -->
+        <section class="view" id="view-help" aria-labelledby="page-title">
+          <div class="help-hero card">
+            <div>
+              <div class="eyebrow">Manual de uso</div>
+              <h2>Todo lo que hace Pulso, explicado</h2>
+              <p>Pulso funciona en <strong>modo papel</strong> por defecto con pares USDC o EUR del exchange elegido (Bitvavo por defecto; también Kraken, Binance, OKX, KuCoin, Bybit o Bitstamp): los precios, las velas y el libro de órdenes son reales; la wallet, las comisiones y las órdenes son simuladas. También puedes activar el <strong>modo live</strong> con tus claves de Bitvavo para enviar órdenes de mercado reales, con dinero real. La pausa detiene escaneos y compras nuevas sin matar el proceso y mantiene vigiladas las posiciones abiertas.</p>
+              <div class="help-hero-tags">
+                <span class="tag accent">Datos públicos reales del exchange</span>
+                <span class="tag up">Modo papel o live</span>
+                <span class="tag info">Pausa y reanuda sin cerrar</span>
+                <span class="tag neutral">Solo posiciones largas spot</span>
+              </div>
+            </div>
+            <div class="help-hero-actions">
+              <button class="btn" type="button" data-goto="overview">Abrir Resumen</button>
+              <button class="btn ghost" type="button" data-goto="market">Abrir Mercado</button>
+              <button class="btn ghost" type="button" data-goto="config">Ver configuración activa</button>
+            </div>
+          </div>
+
+          <nav class="help-toc card" aria-label="Contenido de la ayuda">
+            <a href="#help-start">Puesta en marcha</a>
+            <a href="#help-pipeline">Cómo funciona</a>
+            <a href="#help-buy">Filtros de compra</a>
+            <a href="#help-why">Por qué estos valores</a>
+            <a href="#help-sell">Reglas de venta</a>
+            <a href="#help-screens">Pantallas</a>
+            <a href="#help-metrics">Métricas</a>
+            <a href="#help-config">Configuración activa</a>
+            <a href="#help-files">Archivos y pruebas</a>
+            <a href="#help-faq">Preguntas frecuentes</a>
+          </nav>
+
+          <article class="card help-section" id="help-start">
+            <div class="help-section-head">
+              <span class="help-num">1</span>
+              <div>
+                <h2>Puesta en marcha y parada</h2>
+                <p>El bot incluye el dashboard dentro del mismo binario. Al arrancar abre un servidor local en <code>http://127.0.0.1:8787</code> (o en el siguiente puerto libre si está ocupado), escribe la URL real en <code>state/dashboard.json</code> y lanza el primer escaneo.</p>
+              </div>
+            </div>
+            <div class="help-cols">
+              <ol class="help-steps">
+                <li><strong>Requisitos.</strong> Rust estable reciente, conexión a Internet para la API de Bitvavo y ningún servicio externo ni base de datos. En modo papel no necesitas claves de API; en modo live sí: API key, API secret y operator ID con permisos de lectura y negociación.</li>
+                <li><strong>Configura.</strong> Copia <code>.env.example</code> a <code>.env</code> solo si quieres cambiar algo. Sin <code>.env</code> funcionan los valores por defecto. Las variables de entorno del sistema tienen prioridad sobre <code>.env</code>. La estrategia, el análisis, el filtro y el riesgo también se pueden cambiar en caliente desde <strong>Configuración</strong>; lo guardado allí manda sobre <code>.env</code> para esos campos.</li>
+                <li><strong>Arranca.</strong> Ejecuta <code>cargo run --release</code> (o el binario <code>./target/release/trading-crypto-bot</code>). Si el puerto 8787 está ocupado por otro programa, prueba automáticamente los 20 siguientes; si ya hay otra instancia de Pulso en marcha, no arranca una segunda para no duplicar operaciones. Puedes fijar otro puerto con <code>DASHBOARD_PORT</code> (<code>0</code> elige uno libre).</li>
+                <li><strong>Abre el panel.</strong> Entra en la URL que muestra la consola o <code>state/dashboard.json</code> (por defecto <code>http://127.0.0.1:8787</code>). El primer escaneo tarda unos segundos; que no se abra ninguna compra al principio es normal si el mercado no cumple los umbrales.</li>
+                <li><strong>Pausa sin matar el proceso.</strong> Pulsa <strong>Pausar</strong> en la barra superior. El scanner, el analizador, el filtro y el comprador dejan de actuar y no se abren compras nuevas; el vigilante de ventas sigue revisando las posiciones abiertas y puede cerrarlas por stop, objetivo o trailing. Pulsa <strong>Reanudar</strong> para forzar un escaneo inmediato. El estado pausado no sobrevive a un reinicio. También puedes cerrar cualquier posición a mano con <strong>Cerrar posición</strong> en su tarjeta, incluso en pausa.</li>
+                <li><strong>Modo papel o live.</strong> En <strong>Configuración → Uso real (modo live)</strong> eliges el modo y guardas las claves. El cambio de modo se aplica al reiniciar (nunca en caliente) y no mezcla posiciones, wallet, estrategia ni histórico entre <code>state/paper/</code> y <code>state/live/</code>. Las claves se guardan en <code>state/live/secrets.json</code> con permisos 0600, o se leen de <code>BITVAVO_API_KEY</code>, <code>BITVAVO_API_SECRET</code> y <code>BITVAVO_OPERATOR_ID</code> si aún no existen en el archivo.</li>
+                <li><strong>Para el bot.</strong> Pulsa <code>Ctrl+C</code> en la terminal o envía <code>SIGTERM</code>. Se espera a que termine la operación en curso, se guardan analytics, métricas e informe de sesión y se borra <code>state/dashboard.json</code>. También puedes relanzarlo cuando quieras: la wallet, las posiciones y el histórico persisten en <code>state/</code>.</li>
+              </ol>
+              <div>
+                <pre class="help-code"># Arrancar
+cp .env.example .env   # opcional
+cargo run --release
+
+# Abrir en el navegador (o la URL de state/dashboard.json)
+http://127.0.0.1:8787
+
+# Parar de forma ordenada
+Ctrl+C   # o SIGTERM
+
+# Autoprueba aislada
+./scripts/smoke-test.sh</pre>
+                <div class="help-callout warn"><span class="help-callout-mark">!</span><div><strong>Reinicio limpio y modo live.</strong> Con el bot parado, borra la carpeta <code>state/</code> para empezar de cero con el saldo inicial y sin configuración guardada. En modo live se usa el saldo real de tu cuenta de Bitvavo y las órdenes son reales: empieza con importes pequeños y prueba antes en modo papel. El cambio de modo solo se aplica al reiniciar.</div></div>
+              </div>
+            </div>
+            <div class="help-callout up"><span class="help-callout-mark">✓</span><div><strong>Autoprueba sin tocar tu instancia.</strong> <code>./scripts/smoke-test.sh</code> usa directorios temporales y un puerto libre, fuerza una compra y un cierre contra el libro real, verifica API, dashboard, logs e informes y borra todo al terminar. Necesita Internet, <code>curl</code> y <code>python3</code>.</div></div>
+          </article>
+
+          <article class="card help-section" id="help-pipeline">
+            <div class="help-section-head">
+              <span class="help-num">2</span>
+              <div>
+                <h2>Cómo funciona: el recorrido de una operación</h2>
+                <p>Seis piezas encadenadas por un bus de eventos. Cada una registra lo que hace y el dashboard lo muestra en vivo.</p>
+              </div>
+            </div>
+            <div class="help-callout info"><span class="help-callout-mark">i</span><div><strong>Datos reales, ejecución simulada o real.</strong> En ambos modos el bot consulta las peticiones públicas de Bitvavo: <code>/markets</code> (reglas y precisión), <code>/ticker/24h</code> (último precio, volumen y bid/ask; por mercado para las posiciones), <code>/{market}/candles</code> (velas) y <code>/{market}/book</code> (libro de órdenes). En modo papel la ejecución es una orden de mercado simulada contra los bids/asks reales de ese libro. En modo live se firman peticiones privadas con HMAC-SHA256 y se envían órdenes <code>MARKET</code> reales a Bitvavo; las comisiones reales salen de los fills y la orden se reconcilia y cancela si no se completa.</div></div>
+            <div class="help-grid three">
+              <div class="help-step-card">
+                <h3><span class="help-dot">1</span> Scanner</h3>
+                <p>Cada <code>SCAN_INTERVAL_SECS</code> (300 s por defecto) descarga los tickers de 24 h. Se queda con mercados <code>TRADING</code> de Bitvavo con cotización <code>QUOTE_ASSET</code> (USDC por defecto; también admite EUR), descarta activos base y símbolos excluidos, volumen insuficiente o bid/ask inválidos, calcula un ranking de liquidez con volumen y spread (sin usar el cambio de 24 h) y envía hasta <code>MAX_CANDIDATES</code> (12) al analizador. Mientras el bot está en pausa no se ejecutan escaneos.</p>
+              </div>
+              <div class="help-step-card">
+                <h3><span class="help-dot">2</span> Analizador</h3>
+                <p>Pide las velas de <code>ANALYSIS_INTERVAL</code> (1 h por defecto) y descarta la última, que aún está en formación. Exige al menos 60 velas cerradas. Calcula EMA 9/21/50, RSI 14, ATR 14, volumen relativo y momentum de 10 velas, y asigna un score de 0 a 100 con motivos explicados.</p>
+              </div>
+              <div class="help-step-card">
+                <h3><span class="help-dot">3</span> Filtro y riesgo</h3>
+                <p>Aplica umbrales de calidad, bloquea siempre la tendencia bajista, rechaza spreads superiores a <code>MAX_SPREAD_PCT</code>, comprueba que no haya una posición abierta en el mismo símbolo y que queden huecos libres. Calcula stop, take profit, riesgo y cantidad alineando el riesgo nominal con el tope de posición, redondea con las reglas reales de Bitvavo y valida mínimos. Si algo falla, el símbolo queda como «Rechazada» con el motivo.</p>
+              </div>
+              <div class="help-step-card">
+                <h3><span class="help-dot">4</span> Comprador</h3>
+                <p>Revisa saldo y límites, comprueba el spread y el deslizamiento contra el libro real (si superan <code>MAX_SPREAD_PCT</code> o <code>MAX_SLIPPAGE_PCT</code>, rechaza la compra sin tocar la wallet), y en modo papel simula una orden <code>MARKET</code> recorriendo los asks reales; en modo live envía una orden <code>MARKET</code> real a Bitvavo con <code>operatorId</code> y un <code>clientOrderId</code> UUID, con reconciliación y cancelación si queda abierta. Obtiene el precio medio (VWAP), aplica la comisión real o estimada, recalcula stop y take profit sobre el precio real de ejecución y guarda la posición y la wallet. En pausa no se inician compras nuevas. En modo live, si la reconciliación con Bitvavo detecta saldos u órdenes abiertas que no coinciden con las posiciones locales, bloquea las compras y muestra un aviso; las ventas y el cierre manual siguen activos.</p>
+              </div>
+              <div class="help-step-card">
+                <h3><span class="help-dot">5</span> Vigilante de ventas</h3>
+                <p>Cada <code>SELL_CHECK_INTERVAL_SECS</code> (10 s) consulta <code>/ticker/24h</code> para las posiciones abiertas. Usa el <strong>bid</strong> (precio realmente disponible al vender) para disparar take profit, stop loss y trailing, y el último precio para la marca y el PnL. Mueve el trailing stop si corresponde y vende a mercado contra los bids reales del libro. El botón <strong>Cerrar posición</strong> de cada tarjeta pide al vigilante una venta manual con las mismas comprobaciones de saldo, mínimos y comisiones; funciona también en pausa. En modo live envía una orden real a Bitvavo y pide confirmación antes de hacerlo.</p>
+              </div>
+              <div class="help-step-card">
+                <h3><span class="help-dot">6</span> Logger y dashboard</h3>
+                <p>Todos los eventos pasan por el bus: el logger los escribe en consola y en <code>logs/trading-AAAA-MM-DD.jsonl</code>; el dashboard los refleja cada 4 s. <code>analytics.json</code> y <code>api_metrics.json</code> se vuelcan cada 15 s y al cerrar una operación; el informe de sesión se guarda al apagar de forma ordenada.</p>
+              </div>
+            </div>
+          </article>
+
+          <article class="card help-section" id="help-buy">
+            <div class="help-section-head">
+              <span class="help-num">3</span>
+              <div>
+                <h2>Filtros de compra, uno a uno</h2>
+                <p>Para que se ejecute una compra tienen que pasar todas las puertas. El orden es: universo del scanner, análisis técnico, umbrales del filtro, cálculo de tamaño y comprobaciones finales del comprador.</p>
+              </div>
+            </div>
+            <div class="note-card">
+              <div><strong>Umbrales activos en esta instancia:</strong> <span id="help-live-summary">—</span>. Se actualizan al guardar cambios o aplicar un perfil en Configuración.</div>
+            </div>
+
+            <h3 class="help-subtitle">Paso A · Universo del scanner</h3>
+            <ul class="help-list">
+              <li><strong>Mercado válido:</strong> estado <code>TRADING</code>, cotización <code>QUOTE_ASSET</code> (USDC) y símbolo/activo con formato limpio.</li>
+              <li><strong>Exclusiones:</strong> <code>EXCLUDED_BASES</code> excluye un <em>activo base</em> en todos los pares (por ejemplo <code>ADA</code> quita <code>ADA-USDC</code>); <code>EXCLUDED_SYMBOLS</code> excluye un <em>par completo</em> (por ejemplo <code>ADA-USDC</code>). Por defecto se excluyen stablecoins y fiat como activos base.</li>
+              <li><strong>Datos sanos:</strong> precio positivo y valores finitos; bid y ask positivos con ask ≥ bid (si faltan o están cruzados, el par se descarta); volumen 24 h ≥ <code>MIN_QUOTE_VOLUME</code> (10.000 USDC por defecto).</li>
+              <li><strong>Ranking de liquidez:</strong> 60 % componente de volumen + 40 % calidad del spread actual. El volumen puntúa con <code>log10(volumen / mínimo) / 2</code> (0 a 1, saturado en 100× el mínimo) y el spread con <code>1 − spread %</code> (0 a 1; menos de 1 % puntúa). El cambio de precio de 24 h se muestra como dato, pero no puntúa. Pasan los primeros <code>MAX_CANDIDATES</code> (12) al analizador.</li>
+              <li><strong>Spread:</strong> se calcula como <code>(ask − bid) / punto medio × 100</code>. El filtro rechaza la compra si supera <code>MAX_SPREAD_PCT</code> (0,50 % por defecto) y el comprador lo vuelve a comprobar contra el libro real.</li>
+            </ul>
+
+            <h3 class="help-subtitle">Paso B · Análisis técnico y score (0–100)</h3>
+            <p class="help-text">Se usan velas cerradas de <code>ANALYSIS_INTERVAL</code> (1 h por defecto). La última vela se descarta por estar en formación y se exigen al menos 60 velas cerradas. El volumen relativo divide la media de las últimas 5 velas entre la media de las 20 anteriores. El momentum mide el cambio de las últimas 10 velas.</p>
+            <div class="table-scroll">
+              <table class="data-table help-table">
+                <thead><tr><th>Bloque</th><th class="num">Máximo</th><th>Cómo se gana</th></tr></thead>
+                <tbody>
+                  <tr><td><strong>Tendencia</strong></td><td class="num">35</td><td>EMA 9 &gt; EMA 21 (+15), precio &gt; EMA 9 (+5), EMA 9 &gt; EMA 50 (+10), EMA 9 subiendo frente a 5 velas antes (+5). Se etiqueta «alcista» si EMA 9 &gt; EMA 21 &gt; EMA 50.</td></tr>
+                  <tr><td><strong>Momentum 10 velas</strong></td><td class="num">25</td><td>Más de 0 % (+5), al menos 1 % (+10) y al menos 3 % (+10). Si es negativo o cero, no suma.</td></tr>
+                  <tr><td><strong>RSI 14</strong></td><td class="num">20</td><td>Zona ideal 50–68 (+20); aceptable 45–72 (+12); fuera de zona 40–78 (+5); extremo (&lt;40 o &gt;78) no suma.</td></tr>
+                  <tr><td><strong>Volumen relativo</strong></td><td class="num">10</td><td>≥ 1,5 × (+10); ≥ 1,2 × (+7); ≥ 1,0 × (+4); por debajo no suma.</td></tr>
+                  <tr><td><strong>Volatilidad ATR %</strong></td><td class="num">10</td><td>ATR % entre 0,8 % y 4 % (+10); entre 0,4 % y 6 % (+5); fuera de ese rango no suma.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="help-text">El analizador también marca la tendencia como <strong>alcista</strong> (EMA 9 &gt; EMA 21 &gt; EMA 50), <strong>bajista</strong> (EMA 9 &lt; EMA 21 &lt; EMA 50) o <strong>neutral</strong>. Si faltan velas o la API falla, el símbolo queda como «Descartada» con el motivo.</p>
+
+            <h3 class="help-subtitle">Paso C · Umbrales del filtro</h3>
+            <p class="help-text">Los candidatos se evalúan de mayor a menor score. Un candidato pasa el filtro solo si cumple <strong>todo</strong> esto:</p>
+            <ul class="help-list">
+              <li><strong>Score ≥ <code>MIN_SCORE</code></strong> (65 por defecto).</li>
+              <li><strong>RSI dentro de <code>MIN_RSI</code>–<code>MAX_RSI</code></strong> (45–70 por defecto).</li>
+              <li><strong>Volumen relativo ≥ <code>MIN_VOLUME_RATIO</code></strong> (×1,0 por defecto).</li>
+              <li><strong>ATR % entre <code>MIN_ATR_PCT</code> y <code>MAX_ATR_PCT</code></strong> (0,5–6,0 % por defecto).</li>
+              <li><strong>Spread ≤ <code>MAX_SPREAD_PCT</code></strong> (0,50 % por defecto; mínimo riesgo 0,30 %, alto riesgo 1,00 %).</li>
+              <li><strong>Tendencia:</strong> la bajista se rechaza siempre, en todos los perfiles. Si <code>REQUIRE_UPTREND=true</code> (por defecto), solo se acepta alcista; si es <code>false</code> (alto riesgo), se aceptan alcista o neutral.</li>
+              <li><strong>Sin posición abierta</strong> en el mismo símbolo; una sola posición por símbolo.</li>
+              <li><strong>Hueco libre:</strong> menos de <code>MAX_OPEN_POSITIONS</code> posiciones abiertas (3 por defecto) y como máximo <code>MAX_NEW_POSITIONS_PER_SCAN</code> compras nuevas por escaneo (1 por defecto).</li>
+            </ul>
+
+            <h3 class="help-subtitle">Paso D · Stop, objetivo y tamaño de la orden</h3>
+            <ol class="help-steps">
+              <li><strong>Distancia al stop:</strong> <code>stop_pct = clamp(ATR % × STOP_ATR_MULTIPLIER, MIN_STOP_PCT, MAX_STOP_PCT)</code>. Con los valores por defecto: ATR % × 2, acotado entre 1,5 % y 6 %.</li>
+              <li><strong>Take profit:</strong> <code>take_pct = stop_pct × RISK_REWARD_RATIO</code> (1:2 por defecto). Stop y objetivo se redondean con el <code>tickSize</code> real de Bitvavo.</li>
+              <li><strong>Presupuesto de riesgo:</strong> riesgo nominal = <code>saldo libre × RISK_PER_TRADE_PCT / 100</code>. El presupuesto efectivo es <code>min(nominal, saldo × MAX_POSITION_PCT / 100 × stop % / 100)</code>, así que el tope de posición nunca permite arriesgar más de lo configurado. La cantidad por riesgo es <code>presupuesto efectivo / (precio − stop)</code>. La validación impide configurar un riesgo nominal superior a <code>MAX_POSITION_PCT × MAX_STOP_PCT</code>.</li>
+              <li><strong>Tope de posición:</strong> el coste no puede superar <code>saldo × MAX_POSITION_PCT / 100</code> (25 % = 250 USDC) ni el saldo disponible menos un margen para comisión y deslizamiento: <code>BUY_BUFFER_PCT + PAPER_FEE_PCT</code> (0,55 % por defecto). También se respeta la cantidad máxima del par. El riesgo real de la propuesta (<code>cantidad × distancia al stop</code>) refleja ambos límites; si el tope actúa, queda por debajo del nominal.</li>
+              <li><strong>Cantidad final:</strong> se toma la menor entre la cantidad por riesgo y la que cabe en el presupuesto, se redondea <strong>hacia abajo</strong> al <code>stepSize</code> real y se valida el mínimo/máximo de cantidad.</li>
+              <li><strong>Nocional mínimo:</strong> debe superar el mínimo real del par y <code>MIN_ORDER_QUOTE</code> (10 USDC por defecto). <code>MIN_ORDER_QUOTE</code> solo se aplica a compras; no bloquea ventas de cierre. También se valida el nocional máximo si el par lo tiene.</li>
+            </ol>
+
+            <h3 class="help-subtitle">Paso E · Comprobaciones finales y ejecución del comprador</h3>
+            <ul class="help-list">
+              <li><strong>Revalidación:</strong> justo antes de comprar se repiten el límite de posiciones, la ausencia de duplicado y el saldo estimado necesario (nocional + comisión + margen de compra). Si falla, el estado pasa a «Compra rechazada».</li>
+              <li><strong>Libro real y límites:</strong> la orden simulada recorre los asks reales del libro (hasta 100 niveles) hasta completar la cantidad. Antes de cobrar nada se comprueba el spread actual del libro y el deslizamiento del VWAP frente al punto medio: si superan <code>MAX_SPREAD_PCT</code> o <code>MAX_SLIPPAGE_PCT</code>, la compra se rechaza y la wallet queda intacta. Si no hay profundidad suficiente, tampoco se ejecuta; no hay ejecuciones parciales. Estos límites solo se aplican a compras, no bloquean las ventas de cierre.</li>
+              <li><strong>Precio y costes:</strong> el precio de entrada es el VWAP del libro. La comisión es <code>PAPER_FEE_PCT</code> (0,05 % por defecto) sobre el nocional, cobrada en USDC. Se miden el spread y el deslizamiento frente al punto medio.</li>
+              <li><strong>Niveles definitivos:</strong> stop y take profit se recalculan sobre el precio medio real de ejecución con los porcentajes aprobados, para conservar el riesgo. La posición y la wallet se guardan en disco antes de continuar.</li>
+            </ul>
+            <div class="help-callout info"><span class="help-callout-mark">i</span><div><strong>«Rechazada» no es un error.</strong> Es el filtro diciendo que no se cumple una condición. Abre la fila en <button class="help-inline-link" type="button" data-goto="market">Mercado</button> para ver el motivo exacto (score, RSI, ATR, volumen, spread, tendencia, huecos, mínimo, saldo, deslizamiento o liquidez).</div></div>
+          </article>
+
+          <article class="card help-section" id="help-why">
+            <div class="help-section-head">
+              <span class="help-num">4</span>
+              <div>
+                <h2>Por qué estos valores y qué perfiles hay</h2>
+                <p>Los valores por defecto no son una promesa de beneficio: son un punto de partida prudente para pares USDC de Bitvavo con ejecución simulada. Cada uno responde a un riesgo concreto y todos se pueden cambiar en Configuración.</p>
+              </div>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table help-table">
+                <thead><tr><th>Parámetro</th><th>Valor por defecto</th><th>Por qué se eligió</th></tr></thead>
+                <tbody>
+                  <tr><td><strong>Escaneo</strong> <code>SCAN_INTERVAL_SECS</code></td><td>300 s (5 min; mínimo 60 s)</td><td>Bitvavo tiene menos liquidez que un exchange grande y el bot usa velas de 1 h. Escanear cada 5 min evita gastar peticiones y entrar en ruido de corto plazo; el primer escaneo ocurre al arrancar. El mínimo de 60 s protege el límite de 1.000 puntos/min de Bitvavo, cuyo bloqueo dejaría al bot sin vigilancia.</td></tr>
+                  <tr><td><strong>Revisión de ventas</strong> <code>SELL_CHECK_INTERVAL_SECS</code></td><td>10 s</td><td>Los stops y objetivos los vigila el bot, no el exchange. 10 s limita el retardo entre que el precio toca un nivel y se simula la venta sin saturar la API.</td></tr>
+                  <tr><td><strong>Latido</strong> <code>HEARTBEAT_INTERVAL_SECS</code></td><td>60 s</td><td>Deja una señal clara en el Registro de que el vigilante de ventas sigue vivo, sin llenar el log.</td></tr>
+                  <tr><td><strong>Volumen mínimo 24 h</strong> <code>MIN_QUOTE_VOLUME</code></td><td>10.000 USDC</td><td>Con pares USDC de Bitvavo, 10.000 USDC descarta monedas ilíquidas donde una orden pequeña ya mueve el precio, pero deja pasar las principales. El libro real se comprueba igualmente antes de comprar.</td></tr>
+                  <tr><td><strong>Candidatos</strong> <code>MAX_CANDIDATES</code></td><td>12</td><td>Cubre las oportunidades más claras de cada ronda sin analizar todo el mercado: cada candidato cuesta una llamada de velas y el analizador procesa 4 a la vez.</td></tr>
+                  <tr><td><strong>Bases excluidas</strong> <code>EXCLUDED_BASES</code></td><td>Stablecoins y fiat</td><td>USDC, USDT, EURC, EUR y similares no tienen el movimiento direccional que busca la estrategia; además, sus mercados suelen ser el par de cotización, no una moneda a comprar.</td></tr>
+                  <tr><td><strong>Análisis</strong> <code>ANALYSIS_INTERVAL</code> / <code>ANALYSIS_CANDLES</code></td><td>1 h · 100 velas cerradas</td><td>Horizonte intradiario de swing: 1 h filtra el ruido de minutos y 100 velas dan contexto suficiente para EMA 50, RSI 14 y ATR 14 (unos 4 días reales tras descartar la vela en formación). Se exige un mínimo de 60 velas cerradas.</td></tr>
+                  <tr><td><strong>Score técnico</strong> <code>MIN_SCORE</code></td><td>65 / 100</td><td>Busca coincidencia de tendencia, momentum, RSI, volumen y volatilidad. 65 exige varias señales alineadas sin llegar a un umbral tan alto que casi nunca compre.</td></tr>
+                  <tr><td><strong>RSI permitido</strong> <code>MIN_RSI</code> / <code>MAX_RSI</code></td><td>45 – 70</td><td>Evita comprar en caída libre (RSI bajo) y perseguir subidas agotadas (RSI alto). 45–70 concentra el rango de fuerza moderada con margen para que el precio siga.</td></tr>
+                  <tr><td><strong>Volumen relativo</strong> <code>MIN_VOLUME_RATIO</code></td><td>×1,0</td><td>Exige que las últimas 5 velas muevan al menos el mismo volumen medio que las 20 anteriores: la subida debe tener participación, no ser un movimiento sin liquidez. Un umbral más alto reduce operaciones.</td></tr>
+                  <tr><td><strong>ATR permitido</strong> <code>MIN_ATR_PCT</code> / <code>MAX_ATR_PCT</code></td><td>0,5 % – 6,0 %</td><td>Por debajo de 0,5 % el precio está demasiado quieto para pagar comisiones y spread; por encima de 6 % la volatilidad impide colocar stops razonables. El rango cubre monedas activas sin entrar en movimientos caóticos.</td></tr>
+                  <tr><td><strong>Spread máximo</strong> <code>MAX_SPREAD_PCT</code></td><td>0,50 %</td><td>Coste inmediato de cruzar el libro. El filtro rechaza la compra si el spread del ticker supera el límite y el libro real lo vuelve a comprobar antes de ejecutar. Perfiles: 0,30 % (mínimo riesgo), 0,50 % (por defecto), 1,00 % (alto riesgo).</td></tr>
+                  <tr><td><strong>Deslizamiento máximo de compra</strong> <code>MAX_SLIPPAGE_PCT</code></td><td>0,40 %</td><td>Diferencia adversa máxima entre el VWAP de compra y el punto medio del libro. Si el libro real la supera, la orden no se ejecuta y no se toca la wallet. Perfiles: 0,25 %, 0,40 % y 0,80 %. Solo se aplica a compras; las ventas de cierre no se bloquean.</td></tr>
+                  <tr><td><strong>Tendencia alcista</strong> <code>REQUIRE_UPTREND</code></td><td>Sí</td><td>La tendencia bajista (EMA 9 &lt; EMA 21 &lt; EMA 50) se rechaza siempre, en todos los perfiles. Con <code>true</code> también se exige alcista; con <code>false</code> (alto riesgo) se acepta alcista o neutral, nunca bajista.</td></tr>
+                  <tr><td><strong>Posiciones abiertas</strong> <code>MAX_OPEN_POSITIONS</code></td><td>3</td><td>Diversifica entre varios símbolos y, con 25 % de tamaño máximo por posición, deja margen de saldo. Tres posiciones también mantienen manejable el número de llamadas de precio y la exposición total.</td></tr>
+                  <tr><td><strong>Compras por escaneo</strong> <code>MAX_NEW_POSITIONS_PER_SCAN</code></td><td>1</td><td>Entra solo en la mejor propuesta de cada ronda y reparte las compras en el tiempo; evita concentrar varias entradas en el mismo instante de mercado.</td></tr>
+                  <tr><td><strong>Riesgo nominal por operación</strong> <code>RISK_PER_TRADE_PCT</code></td><td>1 % del saldo libre</td><td>Techo nominal de pérdida si salta el stop inicial (antes de comisiones y deslizamiento). El riesgo real es <code>min(nominal, MAX_POSITION_PCT × stop %)</code>: con el tope del 25 % y un stop del 1,5 %, el máximo real es 0,375 %, y con stop ≥ 4 % se alcanza el 1 %. La validación exige que el nominal no supere el tope × el stop máximo. Con tres posiciones, el riesgo nominal simultáneo máximo es 3 %.</td></tr>
+                  <tr><td><strong>Tamaño máximo de posición</strong> <code>MAX_POSITION_PCT</code></td><td>25 % del saldo</td><td>Tope de concentración: una moneda no puede llevarse más de una cuarta parte del capital, aunque el stop calculado por riesgo permitiera comprar más cantidad. También limita el riesgo real cuando el stop es estrecho.</td></tr>
+                  <tr><td><strong>Orden mínima</strong> <code>MIN_ORDER_QUOTE</code></td><td>10 USDC</td><td>Evita compras polvo con comisiones desproporcionadas. Se combina con el mínimo real del par y solo bloquea compras; las ventas de cierre no se bloquean por este valor.</td></tr>
+                  <tr><td><strong>Margen de compra</strong> <code>BUY_BUFFER_PCT</code></td><td>0,5 %</td><td>Reserva saldo para comisión y deslizamiento del libro. Junto a la comisión de 0,05 % por lado deja un colchón del 0,55 % para que una orden no falle por quedarse corta de saldo.</td></tr>
+                  <tr><td><strong>Stop por ATR</strong> <code>STOP_ATR_MULTIPLIER</code></td><td>×2,0</td><td>Dos ATR dan espacio suficiente para que el ruido normal no salte el stop. Se acota entre 1,5 % y 6 % para que ni sea demasiado estrecho ni convierta cada operación en una apuesta de alta pérdida.</td></tr>
+                  <tr><td><strong>Distancia al stop</strong> <code>MIN_STOP_PCT</code> / <code>MAX_STOP_PCT</code></td><td>1,5 % – 6,0 %</td><td>El mínimo evita stops por debajo del ruido y el coste de comisiones; el máximo limita la pérdida por unidad y mantiene un tamaño de posición calculable.</td></tr>
+                  <tr><td><strong>Ratio riesgo/beneficio</strong> <code>RISK_REWARD_RATIO</code></td><td>1 : 2</td><td>Con un objetivo del doble del riesgo, la estrategia puede ser rentable acertando algo más de un tercio de las operaciones después de comisiones.</td></tr>
+                  <tr><td><strong>Trailing stop</strong> <code>TRAILING_STOP_PCT</code></td><td>2 %</td><td>Cuando la posición ya está a favor, protege beneficios acercando el stop al máximo alcanzado. 2 % da margen para la volatilidad normal sin renunciar a la subida.</td></tr>
+                  <tr><td><strong>Punto de equilibrio</strong> <code>BREAKEVEN_AT_R</code></td><td>1,0 R</td><td>Activa el trailing cuando el beneficio alcanza una vez el riesgo inicial. A partir de ahí, el stop puede subir hasta el precio de entrada o más y convertir una operación ganadora en no perdedora.</td></tr>
+                  <tr><td><strong>Enfriamiento tras stop loss</strong> <code>COOLDOWN_AFTER_STOP_MINUTES</code></td><td>60 min</td><td>Tras cerrar una posición por stop loss, el símbolo queda bloqueado para nuevas compras durante estos minutos. Evita recomprar el mismo par en el siguiente escaneo y encadenar pérdidas. 0 lo desactiva. Perfiles: 120 min (mínimo riesgo), 60 min (por defecto), 30 min (alto riesgo).</td></tr>
+                  <tr><td><strong>Pérdida diaria máxima</strong> <code>MAX_DAILY_LOSS_PCT</code></td><td>3 %</td><td>Si el capital operativo cae desde el inicio del día más que este porcentaje (incluyendo posiciones abiertas y sin contar depósitos), el bot se pausa automáticamente y bloquea compras. 0 lo desactiva. Perfiles: 1,5 %, 3 % y 6 %.</td></tr>
+                  <tr><td><strong>Drawdown máximo</strong> <code>MAX_DRAWDOWN_PCT</code></td><td>10 %</td><td>Si la caída desde el pico histórico del capital operativo supera este porcentaje, el bot se pausa automáticamente. Se guarda en <code>state/&lt;modo&gt;/risk.json</code> y sobrevive a reinicios y depósitos. 0 lo desactiva. Perfiles: 6 %, 10 % y 20 %.</td></tr>
+                  <tr><td><strong>Comisión y saldo inicial</strong> <code>PAPER_FEE_PCT</code> / <code>PAPER_STARTING_QUOTE</code></td><td>0,05 % por lado · 1000 USDC</td><td>La comisión es una hipótesis de trabajo baja para que los costes no oculten la señal; si tu comisión real es mayor, el listón de rentabilidad sube. 1000 USDC simulan una cuenta pequeña con espacio para tres posiciones por encima del mínimo de 10 USDC.</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <h3 class="help-subtitle">Tres perfiles listos para probar</h3>
+            <p class="help-text">Cada botón de Configuración aplica un conjunto completo de los 33 campos editables. Los perfiles parten de los valores por defecto: el ritmo 300/10/60 s, el análisis 1 h con 100 velas y las exclusiones por defecto se restablecen al aplicar cualquiera de ellos; «Por defecto» restablece todo. La comisión, el saldo inicial, las rutas y la conexión no son editables y no cambian. Después puedes afinar cualquier campo a mano y guardar.</p>
+            <div class="help-grid three">
+              <div class="help-step-card">
+                <h3><span class="help-dot">A</span> Mínimo riesgo</h3>
+                <p><strong>Más selectivo y con menos capital expuesto.</strong> Score ≥ 75, RSI 50–65, volumen relativo ≥ ×1,3, ATR 0,8–4 %, tendencia alcista obligatoria y bajista bloqueada, spread máximo 0,30 %, deslizamiento máximo de compra 0,25 %, 2 posiciones, 1 compra por escaneo, riesgo nominal 0,4 % por operación (máximo real 10 % × 4 % = 0,4 %), tamaño máximo 10 %, stop máximo 4 %, trailing 1,5 %, equilibrio en 0,5R, enfriamiento 120 min, pérdida diaria máxima 1,5 % y drawdown máximo 6 %. Volumen mínimo 25.000 USDC, 8 candidatos y margen de compra del 1 %.</p>
+              </div>
+              <div class="help-step-card">
+                <h3><span class="help-dot">B</span> Por defecto</h3>
+                <p><strong>Equilibrio entre frecuencia y control de riesgo.</strong> Score ≥ 65, RSI 45–70, volumen relativo ≥ ×1,0, ATR 0,5–6 %, tendencia alcista obligatoria y bajista bloqueada, spread máximo 0,50 %, deslizamiento máximo de compra 0,40 %, 3 posiciones, 1 compra por escaneo, riesgo nominal 1 % por operación (real = min(1 %, 25 % × stop); se alcanza con stop ≥ 4 %), tamaño máximo 25 %, stop máximo 6 %, trailing 2 %, equilibrio en 1R, enfriamiento 60 min, pérdida diaria máxima 3 % y drawdown máximo 10 %. Volumen mínimo 10.000 USDC, 12 candidatos y margen de compra del 0,5 %.</p>
+              </div>
+              <div class="help-step-card">
+                <h3><span class="help-dot">C</span> Alto riesgo</h3>
+                <p><strong>Más oportunidades y más volatilidad.</strong> Score ≥ 55, RSI 40–75, volumen relativo ≥ ×0,8, ATR 0,4–8 %, tendencia bajista bloqueada y alcista opcional (acepta neutral), spread máximo 1,00 %, deslizamiento máximo de compra 0,80 %, 5 posiciones, 2 compras por escaneo, riesgo nominal 2 % por operación (real = min(2 %, 40 % × stop); se alcanza con stop ≥ 5 %), tamaño máximo 40 %, stop máximo 8 %, trailing 2,5 %, equilibrio en 1R, enfriamiento 30 min, pérdida diaria máxima 6 % y drawdown máximo 20 %. Volumen mínimo 5.000 USDC, 15 candidatos y margen de compra del 1 %. Con 5 posiciones al 2 % nominal, el riesgo simultáneo máximo es 10 % del capital.</p>
+              </div>
+            </div>
+            <div class="help-callout info"><span class="help-callout-mark">i</span><div><strong>Qué hace cada perfil y cómo se guarda.</strong> Los perfiles escriben los mismos 33 campos que puedes editar a mano en <code>state/&lt;modo&gt;/config.json</code>. El backend valida coherencia (RSI mínimo ≤ máximo, ATR mínimo ≤ máximo, rangos de riesgo y que el riesgo nominal no supere <code>MAX_POSITION_PCT × MAX_STOP_PCT</code>) antes de aplicar. Aplicar un perfil sobrescribe los 33 campos editables: restablece ritmo, análisis y exclusiones a los valores del perfil y descarta ediciones manuales anteriores. Los cambios afectan a los nuevos escaneos, compras y ventas; las posiciones abiertas conservan sus niveles de stop y objetivo. El perfil «Por defecto» restaura todos los valores por defecto aunque antes hayas editado a mano.</div></div>
+          </article>
+
+          <article class="card help-section" id="help-sell">
+            <div class="help-section-head">
+              <span class="help-num">5</span>
+              <div>
+                <h2>Reglas de venta y gestión de la posición</h2>
+                <p>Las ventas las vigila el bot cada <code>SELL_CHECK_INTERVAL_SECS</code> (10 s por defecto), no el exchange. Si el bot está pausado, las posiciones abiertas siguen vigiladas y pueden cerrarse; si el proceso está apagado, no hay ventas.</p>
+              </div>
+            </div>
+            <div class="help-grid three">
+              <div class="help-step-card">
+                <h3>Take profit</h3>
+                <p>Si el <strong>bid</strong> de <code>/ticker/24h</code> es <strong>≥ take_profit</strong>, se dispara la venta por take profit. Se comprueba antes que el stop loss.</p>
+              </div>
+              <div class="help-step-card">
+                <h3>Stop loss</h3>
+                <p>Si el <strong>bid</strong> es <strong>≤ stop_loss</strong>, se dispara la venta por stop loss. El stop inicial sale del ATR y solo puede subir, nunca bajar.</p>
+              </div>
+              <div class="help-step-card">
+                <h3>Trailing stop</h3>
+                <p>Si <code>TRAILING_STOP_PCT</code> &gt; 0 (2 % por defecto), el stop sigue al máximo favorable cuando el precio alcanza <code>BREAKEVEN_AT_R</code> veces el riesgo inicial (1R por defecto). El máximo favorable siempre se guarda, aunque el trailing esté desactivado.</p>
+              </div>
+            </div>
+            <h3 class="help-subtitle">Cómo se mueve el trailing</h3>
+            <ol class="help-steps">
+              <li>El riesgo inicial <strong>1R</strong> es <code>entrada − stop inicial</code> en precio. La activación ocurre cuando el máximo favorable alcanza <code>entrada + 1R × BREAKEVEN_AT_R</code>.</li>
+              <li>El candidato a stop es <code>máximo favorable × (1 − TRAILING_STOP_PCT / 100)</code>, redondeado al <code>tickSize</code> y nunca por debajo del precio de entrada. Solo se aplica si es mayor que el stop actual.</li>
+              <li><strong>Ejemplo:</strong> entrada 100, stop inicial 95 (1R = 5), trailing 2 % y equilibrio en 1R. Se activa al llegar a 105. El candidato es 105 × 0,98 = 102,90, así que el stop sube de 95 a 102,90. Si el precio sigue subiendo a 110, el stop pasa a 107,80.</li>
+            </ol>
+            <h3 class="help-subtitle">Qué ocurre cuando salta una salida</h3>
+            <ul class="help-list">
+              <li><strong>Ejecución:</strong> se simula una venta <code>MARKET</code> contra los bids reales del libro (hasta 100 niveles) y se cobra la comisión de salida del 0,05 % por defecto. El precio de disparo es el bid del ticker; el precio real de venta sale del libro, así que puede diferir por deslizamiento.</li>
+              <li><strong>Límites de la venta:</strong> se vende como máximo la cantidad comprada (y nunca más que el saldo libre en la moneda base), redondeada hacia abajo al <code>stepSize</code>, respetando mínimo de cantidad y nocional mínimo del par. <code>MIN_ORDER_QUOTE</code> no bloquea las ventas de cierre.</li>
+              <li><strong>Si la venta falla:</strong> se registra <code>SellFailed</code> y se reintenta en cada revisión. Los intentos 1–3 se registran como error y después solo el 10, 20, 30… para no llenar el log. El motivo típico es falta de liquidez, saldo o mínimo del par.</li>
+              <li><strong>Cierre:</strong> se calcula el PnL bruto <code>(salida − entrada) × cantidad</code>, se restan las comisiones de entrada y salida y se obtiene el PnL neto. Se guarda la operación cerrada en <code>analytics.json</code>, se actualiza la wallet y se libera el hueco para otra compra.</li>
+              <li><strong>Motivo mostrado:</strong> los cierres pueden ser <code>take_profit</code>, <code>stop_loss</code> o <code>manual</code>. Una salida por trailing se muestra como «Stop loss» porque el trailing solo mueve el nivel de stop. El cierre manual se pide con el botón <strong>Cerrar posición</strong> de la tarjeta y usa esta misma ruta de venta.</li>
+            </ul>
+            <div class="help-callout warn"><span class="help-callout-mark">!</span><div><strong>Sin cortos ni apalancamiento. Stops vigilados por el bot, no nativos.</strong> Solo se compra spot y se mantiene una posición larga por símbolo. No se promedian posiciones ni se vende lo que no se compró. Los stops y objetivos no son órdenes nativas de Bitvavo: son niveles que vigila el bot cada 10 s. <strong>Si el bot se apaga, el Mac se suspende o falla internet, no hay stop en Bitvavo y la pérdida puede superar el nivel previsto.</strong> Tras un stop loss, el símbolo queda en enfriamiento; si se supera la pérdida diaria máxima o el drawdown máximo, el bot se pausa automáticamente (y también puedes reanudarlo a mano desde el panel).</div></div>
+          </article>
+
+          <article class="card help-section" id="help-screens">
+            <div class="help-section-head">
+              <span class="help-num">6</span>
+              <div>
+                <h2>Cada pantalla, explicada</h2>
+                <p>El menú lateral cambia entre las siete pantallas. Todas leen los mismos datos y se actualizan solas; el botón <code>?</code> de la barra superior te trae aquí desde cualquier pantalla.</p>
+              </div>
+            </div>
+            <div class="help-grid two">
+              <div class="help-screen">
+                <div class="help-screen-head"><h3>Resumen</h3><button class="btn ghost" type="button" data-goto="overview">Abrir</button></div>
+                <p>Vista general del capital y del rendimiento. La tarjeta principal muestra el <strong>capital total</strong> (saldo disponible + valor de las posiciones a mercado), el PnL total desde el inicio y el PnL de hoy. Al lado, el <strong>estado de la sesión</strong>: mercado, pares rastreados, comisión, <strong>último y próximo escaneo</strong> (con cuenta atrás en vivo), análisis, posiciones, último latido y último error. Debajo están los KPIs (PnL realizado, PnL abierto, tasa de acierto, comisiones), la <strong>curva de capital</strong> con rangos 1 h / 24 h / todo y la tarjeta de <strong>rendimiento</strong> (profit factor, expectativa, mejor/peor operación, drawdown, exposición y PnL abierto). Al final se adelantan las posiciones abiertas.</p>
+              </div>
+              <div class="help-screen">
+                <div class="help-screen-head"><h3>Posiciones</h3><button class="btn ghost" type="button" data-goto="positions">Abrir</button></div>
+                <p>Una tarjeta detallada por posición abierta: tres recuadros separados con <strong>Mercado</strong> (precio actual), <strong>Entrada</strong> (precio de compra) y <strong>Objetivo</strong> (precio de venta); barra con la <strong>posición entre stop y objetivo</strong> y, aparte, el <strong>avance desde la entrada al objetivo</strong>; cantidad, valor a mercado, invertido, comisión de entrada, comisión de salida estimada, PnL neto, PnL si se cierra ahora, deslizamiento, spread de entrada, máximo favorable, trailing, riesgo inicial, motivos de la compra, orden, duración, enlace <strong>Ver cotización ↗</strong> a la página del par en Bitvavo y botón <strong>Cerrar posición</strong> para vender a mercado con confirmación. Abajo, la <strong>wallet simulada</strong> con el saldo disponible de cada activo.</p>
+              </div>
+              <div class="help-screen">
+                <div class="help-screen-head"><h3>Mercado</h3><button class="btn ghost" type="button" data-goto="market">Abrir</button></div>
+                <p>Arriba, tarjetas del escaneo: hora del último escaneo, cuenta atrás para el próximo, tickers recibidos, elegibles/candidatos y cuántos mercados se analizaron. Si el bot está en pausa, la cuenta atrás indica «En pausa». La tabla lista cada símbolo observado con precio, cambio 24 h, volumen, score, tendencia, RSI, ATR % y estado (<em>Ejecutada, Aceptada, Rechazada, Compra rechazada, Analizada, Descartada, Candidata</em>). Las filas atenuadas están fuera del último escaneo. <strong>Pulsa una fila</strong> para ver el detalle: EMA 9/21/50, RSI, ATR, volumen relativo, momentum, velas usadas, bid/ask, spread, máx./mín. 24 h, volumen base, ranking, decisión del filtro y todos los motivos.</p>
+              </div>
+              <div class="help-screen">
+                <div class="help-screen-head"><h3>Operaciones</h3><button class="btn ghost" type="button" data-goto="trades">Abrir</button></div>
+                <p>Histórico de operaciones cerradas, de la más reciente a la más antigua, con estadísticas arriba. Cada fila muestra par, fecha de cierre, entrada, salida, cantidad, comisiones, PnL neto y porcentaje, motivo y duración. <strong>Pulsa una fila</strong> para ver el desglose económico (invertido, recibido, PnL bruto/neto, comisiones) y la trazabilidad (deslizamiento y spread de entrada/salida, score e IDs de las órdenes simuladas). El botón «Exportar CSV» descarga todo el histórico.</p>
+              </div>
+              <div class="help-screen">
+                <div class="help-screen-head"><h3>Latencia API</h3><button class="btn ghost" type="button" data-goto="api">Abrir</button></div>
+                <p>Mide cada llamada HTTP real a Bitvavo (red, TLS, espera y descarga). Arriba: llamadas totales y errores, latencia media ponderada, peor p95 y límite de peticiones restante. La primera tabla agrupa por endpoint (llamadas, errores, media, p50, p95, p99, máxima, última, bytes medios y último estado HTTP). La segunda muestra las últimas llamadas con su recurso, latencia, estado, bytes y límite restante. Sirve para comprobar si el bot va sano y si se acerca al límite de la API.</p>
+              </div>
+              <div class="help-screen">
+                <div class="help-screen-head"><h3>Registro</h3><button class="btn ghost" type="button" data-goto="events">Abrir</button></div>
+                <p>Los últimos 500 eventos en memoria, del más reciente al más antiguo. Puedes filtrar por nivel (info, aviso, error), por agente (sistema, scanner, analizador, filtro, comprador, ventas, reconciliación, logger) y buscar texto. <strong>Pulsa un evento</strong> para desplegar su JSON completo. Las marcas de precio (<code>position_marked</code>) no se listan para no tapar lo importante, pero sí se guardan en el JSONL diario. El contador rojo del menú indica errores.</p>
+              </div>
+              <div class="help-screen">
+                <div class="help-screen-head"><h3>Configuración</h3><button class="btn ghost" type="button" data-goto="config">Abrir</button></div>
+                <p>Arriba está <strong>Uso real (modo live)</strong>: eliges modo papel o live, guardas las claves de Bitvavo (API key, API secret y operator ID) y la comisión estimada live. El cambio de modo se aplica al reiniciar y se avisa de que la sesión activa no cambia hasta entonces. Debajo tienes los <strong>perfiles</strong> «Mínimo riesgo», «Por defecto» y «Alto riesgo» y la edición campo a campo de estrategia, análisis, filtro y riesgo, con un <code>(?)</code> en cada valor que explica qué hace y su variable de entorno. Cada campo se puede cambiar y guardar en caliente; también puedes descartar cambios. Al final quedan los datos de solo lectura: conexión y sesión, ejecución, rutas de archivos y la tabla de reglas de precisión cargada en vivo desde <code>/markets</code>. Lo guardado se escribe en <code>state/paper/config.json</code> o <code>state/live/config.json</code> según el modo activo y se aplica a los nuevos escaneos, compras y ventas; las posiciones abiertas conservan sus niveles.</p>
+              </div>
+              <div class="help-screen">
+                <div class="help-screen-head"><h3>Barra superior, menú y pie</h3><span class="tag neutral">Siempre visibles</span></div>
+                <p>La barra superior muestra el estado del bot («Bot en marcha», «Bot en pausa», «Bot detenido»), el botón <strong>Pausar / Reanudar</strong>, exchange y moneda, y los botones de ayuda, actualizar ahora, tema claro/oscuro y «Exportar JSON» (descarga una foto completa). El menú lateral tiene los contadores de posiciones abiertas, mercados, operaciones cerradas y errores; abajo, el modo activo (papel o live), la comisión y la conexión en directo. El pie muestra la sesión, el modo y la hora del último dato. Si se pierde el bot, aparece un aviso y se reintenta la conexión.</p>
+              </div>
+            </div>
+          </article>
+
+          <article class="card help-section" id="help-metrics">
+            <div class="help-section-head">
+              <span class="help-num">7</span>
+              <div>
+                <h2>Métricas y conceptos</h2>
+                <p>Todas las cifras salen de la simulación. El capital y el PnL neto incluyen las comisiones; el PnL «si se cierra ahora» añade además la comisión estimada de salida.</p>
+              </div>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table help-table">
+                <thead><tr><th>Concepto</th><th>Qué significa</th></tr></thead>
+                <tbody>
+                  <tr><td><strong>Capital total</strong></td><td>Saldo disponible en USDC + valor de mercado de las posiciones abiertas (precio de marca × cantidad).</td></tr>
+                  <tr><td><strong>Saldo disponible</strong></td><td>USDC libre en la wallet simulada. Disminuye al comprar (nocional + comisión) y aumenta al vender (nocional − comisión).</td></tr>
+                  <tr><td><strong>En posiciones</strong></td><td>Valor de mercado actual de todo lo que está abierto.</td></tr>
+                  <tr><td><strong>PnL realizado neto</strong></td><td>Suma del PnL neto de las operaciones cerradas: beneficio bruto menos comisiones de entrada y salida.</td></tr>
+                  <tr><td><strong>PnL abierto (neto)</strong></td><td>PnL bruto de las posiciones abiertas menos la comisión de entrada ya pagada. Cuadra con la variación del capital total.</td></tr>
+                  <tr><td><strong>PnL si se cierra ahora</strong></td><td>PnL abierto neto menos la comisión estimada de venta al precio de mercado actual.</td></tr>
+                  <tr><td><strong>PnL total</strong></td><td>PnL realizado + PnL abierto neto. Coincide con capital total − capital inicial.</td></tr>
+                  <tr><td><strong>PnL de hoy</strong></td><td>PnL neto de las operaciones cerradas hoy (fecha UTC). No incluye posiciones abiertas.</td></tr>
+                  <tr><td><strong>Tasa de acierto</strong></td><td>Operaciones cerradas con ganancia neta ÷ total de operaciones cerradas. Las de PnL exactamente cero no cuentan como ganadoras ni perdedoras.</td></tr>
+                  <tr><td><strong>Profit factor</strong></td><td>Ganancia bruta neta ÷ pérdida bruta neta. «∞» si hay ganancias y ninguna pérdida; «—» si aún no hay operaciones suficientes.</td></tr>
+                  <tr><td><strong>Expectativa</strong></td><td>PnL realizado neto ÷ número de operaciones cerradas: lo que deja de media cada cierre.</td></tr>
+                  <tr><td><strong>Drawdown</strong></td><td>Caída porcentual desde el máximo anterior de la curva de capital. El máximo es la peor caída; el actual es la distancia desde el último pico.</td></tr>
+                  <tr><td><strong>Exposición</strong></td><td>Valor de las posiciones abiertas ÷ capital total.</td></tr>
+                  <tr><td><strong>Comisiones pagadas</strong></td><td>Comisiones de operaciones cerradas + comisiones de entrada de las posiciones que siguen abiertas.</td></tr>
+                  <tr><td><strong>Riesgo inicial</strong></td><td>Cantidad × (entrada − stop inicial). Es el dinero que se perdería si el precio tocara el stop inicial, antes de comisiones y deslizamiento.</td></tr>
+                  <tr><td><strong>Spread</strong></td><td>Diferencia entre el mejor ask y el mejor bid, en porcentaje del punto medio.</td></tr>
+                  <tr><td><strong>Deslizamiento</strong></td><td>Diferencia desfavorable entre el precio medio ejecutado y el punto medio del libro al enviar la orden. En compras: (VWAP − medio) / medio; en ventas: (medio − VWAP) / medio. Puede ser negativo si el precio mejora.</td></tr>
+                  <tr><td><strong>VWAP</strong></td><td>Precio medio ponderado que sale de recorrer los niveles del libro hasta completar la cantidad.</td></tr>
+                  <tr><td><strong>1R</strong></td><td>Distancia de precio entre la entrada y el stop inicial. Multiplicar R sirve para expresar el trailing y el equilibrio.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+
+          <article class="card help-section" id="help-config">
+            <div class="help-section-head">
+              <span class="help-num">8</span>
+              <div>
+                <h2>Configuración activa</h2>
+                <p>Estos son los valores reales de esta instancia en este momento. Se cargan al arrancar desde <code>.env</code>, las variables de entorno, <code>state/execution.json</code> y <code>state/paper/config.json</code> o <code>state/live/config.json</code> según el modo, y se actualizan en caliente cuando guardas cambios o aplicas un perfil en Configuración. Para los campos editables, lo guardado desde el panel tiene prioridad sobre <code>.env</code> y el entorno.</p>
+              </div>
+            </div>
+            <div class="help-config-grid" id="help-active-config"></div>
+            <div class="help-callout info"><span class="help-callout-mark">i</span><div><strong>Modo papel y modo live.</strong> <code>TRADING_MODE</code> acepta <code>paper</code> o <code>live</code>, pero si guardas un modo en Configuración, <code>state/execution.json</code> manda sobre <code>.env</code>. El modo live exige API key, API secret y operator ID; si faltan, el bot no arranca en live. El cambio de modo se aplica al reiniciar y cada modo usa su propia carpeta de estado. La lista completa de variables y valores por defecto está en <code>.env.example</code> y <code>README.md</code>.</div></div>
+          </article>
+
+          <article class="card help-section" id="help-files">
+            <div class="help-section-head">
+              <span class="help-num">9</span>
+              <div>
+                <h2>Archivos, persistencia y pruebas</h2>
+                <p>El estado vive en archivos JSON locales. Las posiciones, la wallet, el histórico, la configuración guardada y las métricas sobreviven a los reinicios; el dashboard lee de ellos y de la memoria de la sesión.</p>
+              </div>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table help-table">
+                <thead><tr><th>Archivo</th><th>Qué guarda</th></tr></thead>
+                <tbody>
+                  <tr><td><code>state/paper/</code> · <code>state/live/</code></td><td>Carpetas separadas por modo. Nunca se mezclan wallet, posiciones, histórico, informes ni estrategia entre papel y live.</td></tr>
+                  <tr><td><code>state/execution.json</code></td><td>Modo guardado (<code>paper</code> o <code>live</code>) y comisión estimada live (<code>live_fee_pct</code>). Tiene prioridad sobre <code>TRADING_MODE</code> y <code>LIVE_FEE_PCT</code> y se aplica al reiniciar.</td></tr>
+                  <tr><td><code>state/dashboard.json</code></td><td>URL, host, puerto, PID, modo e inicio del dashboard activo. Lo lee la app macOS para abrir el panel aunque el puerto cambie; se borra al apagar de forma ordenada.</td></tr>
+                  <tr><td><code>state/live/secrets.json</code></td><td>API key, API secret y operator ID de Bitvavo con permisos 0600. Nunca se muestra el secreto ni se escribe en logs. Alternativa por entorno: <code>BITVAVO_API_KEY</code>, <code>BITVAVO_API_SECRET</code> y <code>BITVAVO_OPERATOR_ID</code>.</td></tr>
+                  <tr><td><code>state/&lt;modo&gt;/config.json</code></td><td>Los 33 campos editables de estrategia, análisis, filtro y riesgo guardados desde Configuración o con un perfil. Se escribe de forma atómica y se aplica al arrancar. Si faltan los límites de spread, deslizamiento o riesgo de una versión anterior, se cargan sus valores por defecto.</td></tr>
+                  <tr><td><code>state/&lt;modo&gt;/risk.json</code></td><td>Capital inicial persistido, pico y drawdown máximo, inicio del día para el PnL de hoy, enfriamientos activos por símbolo y pausa automática. Sobrevive a reinicios; no se reinicia al depositar o retirar.</td></tr>
+                  <tr><td><code>state/paper/paper_wallet.json</code></td><td>Saldos simulados por activo en modo papel. Se escribe de forma atómica al operar. En modo live la wallet se consulta a Bitvavo.</td></tr>
+                  <tr><td><code>state/&lt;modo&gt;/positions.json</code></td><td>Posiciones abiertas con stop, objetivo, máximo favorable y motivos. Persisten entre reinicios.</td></tr>
+                  <tr><td><code>state/&lt;modo&gt;/analytics.json</code></td><td>Operaciones cerradas y curva de capital. Se guarda al cerrar una operación, cada 15 s y al apagar.</td></tr>
+                  <tr><td><code>state/&lt;modo&gt;/reports/api_metrics.json</code></td><td>Métricas agregadas por endpoint y últimas 200 llamadas en memoria.</td></tr>
+                  <tr><td><code>state/&lt;modo&gt;/reports/session-sess-*.json</code></td><td>Informe completo de cada sesión al apagar de forma ordenada.</td></tr>
+                  <tr><td><code>state/&lt;modo&gt;/reports/session-latest.json</code></td><td>Copia del último informe guardado.</td></tr>
+                  <tr><td><code>logs/trading-AAAA-MM-DD.jsonl</code></td><td>Un evento JSON por línea; los <code>position_marked</code> que no se listan en el Registro se guardan como máximo una vez por símbolo cada 60 s.</td></tr>
+                  <tr><td>Descargas del navegador</td><td><code>pulso-snapshot-AAAAMMDD-HHMMSS.json</code> (foto completa) y <code>pulso-operaciones-AAAAMMDD-HHMMSS.csv</code> (operaciones cerradas).</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="help-grid two">
+              <div class="help-step-card">
+                <h3>Apagado y persistencia</h3>
+                <p><code>Ctrl+C</code> o <code>SIGTERM</code> esperan a que termine la operación en curso, emiten <code>bot_stopped</code>, guardan analytics, métricas e informe de sesión y borran <code>state/dashboard.json</code>. La wallet y las posiciones ya se persisten en cada operación. Si el bot está apagado, no vigila stops ni vende.</p>
+              </div>
+              <div class="help-step-card">
+                <h3>Comprobaciones de calidad</h3>
+                <pre class="help-code">cargo test
+cargo clippy --all-targets -- -D warnings
+cargo build --release
+./scripts/smoke-test.sh</pre>
+              </div>
+            </div>
+            <div class="help-callout warn"><span class="help-callout-mark">!</span><div><strong>Límites de la simulación y del modo live.</strong> En papel, la orden usa una foto del libro en ese instante y asume ejecución inmediata: no modela colas, latencia de matching, órdenes ocultas ni rechazos. En modo live las órdenes son reales, pueden ejecutarse parcialmente o quedar abiertas, y el bot intenta cancelarlas y reconciliarlas; aun así, el precio final y las comisiones dependen de Bitvavo. Los resultados no garantizan beneficios. Esto es una herramienta técnica, no asesoramiento financiero.</div></div>
+          </article>
+
+          <article class="card help-section" id="help-faq">
+            <div class="help-section-head">
+              <span class="help-num">10</span>
+              <div>
+                <h2>Preguntas frecuentes</h2>
+                <p>Las dudas más habituales cuando el bot lleva un rato funcionando.</p>
+              </div>
+            </div>
+            <div class="help-accordion">
+              <details>
+                <summary>¿Por qué no compra si el mercado parece bueno?</summary>
+                <p>Entra en <strong>Mercado</strong> y pulsa el par: verás el score y todos los motivos del filtro. Las causas normales son score, RSI, ATR, volumen relativo, spread por encima de <code>MAX_SPREAD_PCT</code> o tendencia bajista (bloqueada siempre); no quedar huecos (<code>MAX_OPEN_POSITIONS</code> / <code>MAX_NEW_POSITIONS_PER_SCAN</code>); ya tener posición en ese símbolo; cantidad por debajo del mínimo o <code>MIN_ORDER_QUOTE</code>; saldo insuficiente; o que el libro real supere <code>MAX_SLIPPAGE_PCT</code> o no tenga profundidad suficiente. Además, el scanner solo analiza los <code>MAX_CANDIDATES</code> mejor rankeados por liquidez de cada escaneo.</p>
+              </details>
+              <details>
+                <summary>¿Por qué no vende si el precio tocó el objetivo?</summary>
+                <p>El bot debe estar en marcha y consulta <code>/ticker/24h</code> cada <code>SELL_CHECK_INTERVAL_SECS</code> (10 s por defecto). El disparo usa el bid del ticker; la venta se ejecuta contra los bids del libro. Si no puede vender (mínimo del par, saldo o liquidez), verás <code>SellFailed</code> en el Registro y lo reintentará en la siguiente revisión.</p>
+              </details>
+              <details>
+                <summary>¿Por qué el PnL «si se cierra ahora» es distinto del PnL abierto?</summary>
+                <p>El PnL abierto neto descuenta solo la comisión de entrada, que ya se pagó. El PnL «si se cierra ahora» descuenta también la comisión estimada de la venta. El PnL total de la cabecera usa el criterio conservador y coincide con la variación del capital total.</p>
+              </details>
+              <details>
+                <summary>¿Por qué una salida por trailing aparece como «Stop loss»?</summary>
+                <p>Porque el trailing no es un motivo de salida distinto: solo sube el nivel de <code>stop_loss</code>. Cuando el precio cae por debajo de ese nivel, el vigilante lo registra como <code>stop_loss</code>. En la posición puedes ver el stop actual y el máximo favorable para seguir la subida.</p>
+              </details>
+              <details>
+                <summary>¿Por qué no veo las marcas de precio en el Registro?</summary>
+                <p>Los eventos <code>position_marked</code> se emiten cada revisión de ventas, actualizan las posiciones del dashboard y se guardan en el JSONL diario como máximo una marca por símbolo cada 60 s para no hacer crecer el archivo, pero no se añaden a la lista del Registro para no tapar compras, ventas, errores y decisiones del filtro. El Registro conserva los últimos 500 eventos en memoria desde el arranque de esta sesión.</p>
+              </details>
+              <details>
+                <summary>¿Por qué solo hay una compra por escaneo?</summary>
+                <p>Porque <code>MAX_NEW_POSITIONS_PER_SCAN</code> vale 1 por defecto. El filtro crea como máximo esa cantidad de propuestas por ronda y el máximo total de posiciones abiertas es <code>MAX_OPEN_POSITIONS</code> (3). Puedes cambiarlo en <strong>Configuración</strong> y guardar en caliente (el perfil «Alto riesgo», por ejemplo, permite 5 posiciones y 2 compras por escaneo).</p>
+              </details>
+              <details>
+                <summary>¿Cómo empiezo de cero o cambio la estrategia?</summary>
+                <p>Para cambiar la estrategia: ve a <strong>Configuración</strong>, aplica un perfil o edita cada campo y pulsa «Guardar cambios». Se aplica en caliente a los nuevos escaneos, compras y ventas y queda guardado en <code>state/&lt;modo&gt;/config.json</code>; las posiciones abiertas conservan sus niveles. También puedes editar <code>.env</code> o las variables de entorno antes de arrancar; para campos editables, lo guardado desde el panel tiene prioridad. Para empezar de cero: para el bot con <code>Ctrl+C</code> y borra <code>state/</code> (o solo <code>state/paper/</code>); vuelve a crearse la wallet con <code>PAPER_STARTING_QUOTE</code>, sin historial y sin configuración guardada.</p>
+              </details>
+              <details>
+                <summary>¿Qué hace exactamente la pausa?</summary>
+                <p>Detiene el scanner, el analizador, el filtro y el comprador: no se hacen escaneos nuevos ni compras nuevas. El vigilante de ventas sigue activo y puede cerrar posiciones abiertas por stop loss, take profit o trailing. El proceso no se mata; al pulsar «Reanudar» se fuerza un escaneo inmediato. El estado de pausa no se guarda al reiniciar.</p>
+              </details>
+              <details>
+                <summary>¿Se puede operar con dinero real?</summary>
+                <p>Sí, con el <strong>modo live</strong>. Ve a <strong>Configuración → Uso real (modo live)</strong>, pega tu API key, tu API secret y tu operator ID de Bitvavo (permisos de lectura y negociación), elige «Live» y guarda. El cambio se aplica al reiniciar; la sesión actual no cambia de modo en caliente. Las claves se guardan en <code>state/live/secrets.json</code> con permisos 0600 (o se leen de las variables de entorno <code>BITVAVO_*</code>) y nunca se muestran en el panel ni en los logs. En live la wallet es la real, las órdenes son <code>MARKET</code> reales, el bot comprueba spread y deslizamiento antes de comprar, reconcilia la orden por <code>clientOrderId</code> y cancela si queda abierta. Al arrancar y cada <code>RECONCILE_INTERVAL_SECS</code> (60 s por defecto) compara las posiciones locales con los saldos (disponible + bloqueado en órdenes) y las órdenes abiertas de Bitvavo; si no coinciden, bloquea compras nuevas, muestra un aviso en el panel y lo registra en el log. Las ventas y el cierre manual no se bloquean. Empieza con importes pequeños: hay dinero real en juego y las pérdidas son posibles.</p>
+              </details>
+              <details>
+                <summary>¿Solo se opera con USDC? ¿Puedo usar otra cotización?</summary>
+                <p>Por defecto se usa <code>QUOTE_ASSET=USDC</code>. Bitvavo solo tiene mercados en estado de negociación con dos cotizaciones: <code>EUR</code> (la mayoría) y <code>USDC</code> (unos pocos pares). Para operar contra EUR, cambia <code>QUOTE_ASSET=EUR</code> en <code>.env</code> o en el entorno y reinicia. La moneda cotizada no se puede cambiar en caliente y las posiciones y el histórico de cada modo quedan en su carpeta; el bot filtra automáticamente los mercados <code>TRADING</code> de esa cotización.</p>
+              </details>
+              <details>
+                <summary>¿Qué diferencia hay entre activos base excluidos y símbolos excluidos?</summary>
+                <p><code>EXCLUDED_BASES</code> contiene <strong>activos base</strong>, el primer componente del par: excluir <code>ADA</code> quita todos los pares que usen ADA como base (por ejemplo <code>ADA-USDC</code>). <code>EXCLUDED_SYMBOLS</code> contiene <strong>pares completos</strong>: excluir <code>ADA-USDC</code> quita solo ese par. Por defecto se excluyen stablecoins y fiat como <code>USDC</code>, <code>USDT</code>, <code>EURC</code> y <code>EUR</code> para no comprar la propia moneda de cotización.</p>
+              </details>
+            </div>
+          </article>
+        </section>
+      </main>
+
+      <footer class="footer">
+        <span id="footer-session">—</span>
+        <span class="footer-sep">·</span>
+        <span id="footer-mode">Datos públicos de Bitvavo · Ejecución simulada en papel</span>
+        <span class="footer-sep">·</span>
+        <span id="footer-updated">—</span>
+      </footer>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

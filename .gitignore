@@ -1,0 +1,27 @@
+# Rust
+/target
+
+# Configuración local y secretos
+.env
+.env.*
+!.env.example
+
+# Estado, logs y resultados locales
+/state
+/logs
+/learning
+*.log
+
+# Artefactos de compilación y app macOS generada
+/dist
+
+# Editores y sistema operativo
+.DS_Store
+**/.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Adjuntos y metadatos locales de herramientas
+.cloud-attachments/
+.freebuff/
