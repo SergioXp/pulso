@@ -1242,6 +1242,12 @@
       : "Simula una venta a mercado con el precio actual";
     const marketUrl = `https://account.bitvavo.com/markets/${encodeURIComponent(p.symbol)}`;
     const deltaPct = (v) => (isNum(v) ? fmtPct(v, 2, false) : "—");
+    const expProfit = (isNum(p.quantity) && isNum(p.entry_price) && isNum(p.take_profit))
+      ? (Number(p.take_profit) - Number(p.entry_price)) * Number(p.quantity)
+      : null;
+    const expLoss = (isNum(p.quantity) && isNum(p.entry_price) && isNum(p.stop_loss))
+      ? (Number(p.entry_price) - Number(p.stop_loss)) * Number(p.quantity)
+      : null;
     const reasons = (p.reasons || []).slice(0, 3).map((r) => `<div class="pos-reason">${esc(r)}</div>`).join("");
     return `
       <article class="card position-card">
@@ -1305,6 +1311,8 @@
           <div class="pos-metric"><span>Máximo favorable</span><strong>${fmtPrice(p.highest_price)}</strong></div>
           <div class="pos-metric"><span>Trailing stop</span><strong>${p.trailing_stop_pct > 0 ? `${fmtPct(p.trailing_stop_pct, 2, false)} · BE ${fmtNum(p.breakeven_at_r, 2, 2)}R` : "Desactivado"}</strong></div>
           <div class="pos-metric"><span>Riesgo inicial</span><strong>${fmtMoneyQuote(p.initial_risk_quote, pq)}</strong></div>
+          <div class="pos-metric"><span>Ganancia esperada (TP)</span><strong class="pos">${expProfit !== null ? esc(fmtMoneyQuote(expProfit, pq)) : "—"}</strong></div>
+          <div class="pos-metric"><span>Pérdida esperada (SL)</span><strong class="neg">${expLoss !== null ? esc(fmtMoneyQuote(expLoss, pq)) : "—"}</strong></div>
         </div>
         ${reasons ? `<div class="pos-reasons">${reasons}</div>` : ""}
         <div class="pos-foot">
