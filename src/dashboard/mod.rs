@@ -356,8 +356,6 @@ impl DashboardHandle {
         let reports_for_task = reports_dir.clone();
         let shutdown_for_state = shutdown_rx.clone();
         let risk_for_task = shared.read().await.risk.clone();
-        let bot_control_for_task = bot_control.clone();
-        let bus_for_task = bus.clone();
         let market_for_task = market.clone();
         let rules_for_task = rules.clone();
         let state_task = tokio::spawn(async move {
@@ -369,8 +367,6 @@ impl DashboardHandle {
                 reports_for_task,
                 shutdown_for_state,
                 risk_for_task,
-                bot_control_for_task,
-                bus_for_task,
                 market_for_task,
                 rules_for_task,
             )
@@ -554,6 +550,10 @@ fn build_config_view(cfg: &Config, execution: &SavedExecution) -> ConfigView {
         cooldown_after_stop_minutes: cfg.cooldown_after_stop_minutes,
         max_daily_loss_pct: cfg.max_daily_loss_pct,
         max_drawdown_pct: cfg.max_drawdown_pct,
+        max_portfolio_exposure_pct: cfg.max_portfolio_exposure_pct,
+        max_base_concentration_pct: cfg.max_base_concentration_pct,
+        max_quote_concentration_pct: cfg.max_quote_concentration_pct,
+        max_correlation: cfg.max_correlation,
     }
 }
 
@@ -654,6 +654,82 @@ async fn handle_bot_control(
         "paused": request.paused,
         "changed": changed,
         "open_positions": open_positions,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmergencyRequest {
+    #[serde(default)]
+    action: Option<String>,
+}
+
+/// Botón de emergencia: pausa persistente (no se deshace sola) y, si se pide, cierra
+/// todas las posiciones abiertas con el mismo flujo de venta que el cierre manual.
+async fn handle_emergency(control: &ConfigControl, body: &[u8]) -> HttpResponse {
+    let request: EmergencyRequest = match serde_json::from_slice(body) {
+        Ok(request) => request,
+        Err(error) => {
+            return HttpResponse::error(
+                400,
+                "Bad Request",
+                &format!("JSON inválido para POST /api/emergency: {error}"),
+            )
+        }
+    };
+    let action = request
+        .action
+        .unwrap_or_else(|| "close_all".to_string())
+        .trim()
+        .to_ascii_lowercase();
+    if action != "close_all" && action != "pause" {
+        return HttpResponse::error(400, "Bad Request", "action debe ser 'close_all' o 'pause'.");
+    }
+    let reason = if action == "close_all" {
+        "Botón de emergencia: compras bloqueadas y cierre de todas las posiciones"
+    } else {
+        "Botón de emergencia: compras bloqueadas"
+    };
+    let pause = control.risk.engage_emergency(reason);
+    control.bot.set_paused(true);
+    control.bus.emit(
+        Agent::Risk,
+        EventLevel::Warn,
+        Event::RiskAutoPaused {
+            kind: pause.kind.clone(),
+            reason: pause.reason.clone(),
+            drawdown_pct: control.risk.snapshot().max_drawdown_pct,
+            daily_loss_pct: 0.0,
+        },
+    );
+    let mut closed = Vec::new();
+    let mut failed = Vec::new();
+    if action == "close_all" {
+        let symbols: Vec<String> = control
+            .store
+            .snapshot()
+            .await
+            .into_iter()
+            .map(|position| position.symbol)
+            .collect();
+        for symbol in symbols {
+            match control.manual_close.close(&symbol).await {
+                ManualCloseResult::Closed(report) => closed.push(report),
+                ManualCloseResult::NotFound => {}
+                ManualCloseResult::Failed(error) => failed.push(serde_json::json!({
+                    "symbol": symbol,
+                    "error": error,
+                })),
+            }
+        }
+    }
+    HttpResponse::json(&serde_json::json!({
+        "paused": true,
+        "emergency": true,
+        "action": action,
+        "reason": pause.reason,
+        "closed": closed,
+        "failed": failed,
     }))
 }
 
@@ -2468,24 +2544,6 @@ impl DashboardState {
             })
             .sum()
     }
-
-    fn unrealized_pnl_net(&self) -> f64 {
-        self.positions
-            .values()
-            .map(|p| {
-                let mark = self.mark_price(&p.symbol, p.entry_price);
-                let net =
-                    (mark - p.entry_price) * p.quantity - p.resolved_entry_fee(self.config.fee_pct);
-                self.convert_to_valuation(net, p.quote_asset())
-            })
-            .sum()
-    }
-
-    /// Capital operativo: capital inicial persistido + PnL realizado + PnL abierto neto.
-    /// No incluye depósitos ni retiradas, para que las métricas no se distorsionen.
-    fn trading_equity(&self) -> f64 {
-        self.bot.starting_balance + self.realized_pnl_net() + self.unrealized_pnl_net()
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -2733,6 +2791,10 @@ struct ConfigView {
     cooldown_after_stop_minutes: u32,
     max_daily_loss_pct: f64,
     max_drawdown_pct: f64,
+    max_portfolio_exposure_pct: f64,
+    max_base_concentration_pct: f64,
+    max_quote_concentration_pct: f64,
+    max_correlation: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2842,6 +2904,7 @@ struct PositionView {
 struct MarketView {
     symbol: String,
     base_asset: String,
+    quote_asset: String,
     price: f64,
     change_24h_pct: f64,
     quote_volume_24h: f64,
@@ -3009,8 +3072,7 @@ fn handle_event(state: &mut DashboardState, event: TradingEvent) {
             state.bot.started_at = Some(ts);
             state.bot.stopped_at = None;
             state.bot.stop_reason = None;
-            state.bot.paused = false;
-            state.bot.paused_at = None;
+            // No se toca `paused`: al arrancar puede haber una pausa persistente de riesgo.
             state.bot.exchange = exchange;
             state.bot.quote_asset = quote_asset;
             state.bot.base_url = base_url;
@@ -3677,6 +3739,11 @@ fn build_snapshot(state: &DashboardState, api: ApiMetricsSnapshot) -> DashboardS
         .map(|row| MarketView {
             symbol: row.symbol.clone(),
             base_asset: row.base_asset.clone(),
+            quote_asset: row
+                .symbol
+                .rsplit_once('-')
+                .map(|(_, quote)| quote.to_uppercase())
+                .unwrap_or_default(),
             price: row.price,
             change_24h_pct: row.change_24h_pct,
             quote_volume_24h: row.quote_volume_24h,
@@ -3985,64 +4052,6 @@ async fn process_event(state: &SharedState, broker: &Arc<dyn Broker>, event: Tra
     closed
 }
 
-async fn check_risk(state: &SharedState, risk: &RiskHandle, control: &BotControl, bus: &EventBus) {
-    let (trading_equity, max_daily_loss_pct, max_drawdown_pct) = {
-        let s = state.read().await;
-        (
-            s.trading_equity(),
-            s.config.max_daily_loss_pct,
-            s.config.max_drawdown_pct,
-        )
-    };
-    if !trading_equity.is_finite() {
-        return;
-    }
-    let had_auto_pause = risk.snapshot().auto_pause.is_some();
-    let observation = risk.observe_equity(
-        trading_equity,
-        max_daily_loss_pct,
-        max_drawdown_pct,
-        Utc::now(),
-    );
-    if let Some(pause) = risk.snapshot().auto_pause {
-        control.set_paused(true);
-        {
-            let mut s = state.write().await;
-            s.bot.paused = true;
-            if s.bot.paused_at.is_none() {
-                s.bot.paused_at = Some(pause.at);
-            }
-        }
-        if let Some(fresh) = observation.newly_paused {
-            bus.emit(
-                Agent::System,
-                EventLevel::Warn,
-                Event::RiskAutoPaused {
-                    kind: fresh.kind,
-                    reason: fresh.reason,
-                    drawdown_pct: observation.drawdown_pct,
-                    daily_loss_pct: observation.daily_loss_pct,
-                },
-            );
-        }
-    } else if had_auto_pause {
-        // La pausa automática se deshace cuando el capital se recupera: reanudamos el bot
-        // para que no quede pausado sin motivo visible.
-        control.set_paused(false);
-        let open_positions = {
-            let mut s = state.write().await;
-            s.bot.paused = false;
-            s.bot.paused_at = None;
-            s.positions.len()
-        };
-        bus.emit(
-            Agent::System,
-            EventLevel::Info,
-            Event::BotResumed { open_positions },
-        );
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn merge_fx_rates(
     quote_assets: &[String],
@@ -4159,8 +4168,6 @@ async fn run_state_loop(
     report_dir: PathBuf,
     mut shutdown: watch::Receiver<bool>,
     risk: RiskHandle,
-    control: BotControl,
-    bus: EventBus,
     market: Arc<dyn MarketData>,
     rules: Arc<ExchangeInfo>,
 ) {
@@ -4187,7 +4194,6 @@ async fn run_state_loop(
                 match received {
                     Ok(event) => {
                         let closed = process_event(&state, &broker, event).await;
-                        check_risk(&state, &risk, &control, &bus).await;
                         if closed {
                             let (path, trades, curve) = {
                                 let s = state.read().await;
@@ -4219,7 +4225,6 @@ async fn run_state_loop(
                     refresh_fx_rates(&state, &market, &rules, &previous_valuation).await;
                     last_fx_refresh = Instant::now();
                 }
-                check_risk(&state, &risk, &control, &bus).await;
                 if last_flush.elapsed() >= Duration::from_secs(15) {
                     risk.checkpoint();
                     flush_outputs(&state, &metrics, &report_dir, false).await;
@@ -4250,7 +4255,6 @@ async fn run_state_loop(
         s.wallet_updated_at = Utc::now();
         maybe_record_equity(&mut s, true);
     }
-    check_risk(&state, &risk, &control, &bus).await;
     risk.checkpoint();
     flush_outputs(&state, &metrics, &report_dir, true).await;
 }
@@ -4721,6 +4725,296 @@ mod tests {
 
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }
+
+    struct EmergencyMarket;
+
+    #[async_trait]
+    impl MarketData for EmergencyMarket {
+        async fn exchange_info(&self) -> Result<ExchangeInfo, ExchangeError> {
+            Ok(ExchangeInfo::default())
+        }
+
+        async fn tickers_24h(&self) -> Result<Vec<Ticker24h>, ExchangeError> {
+            Ok(Vec::new())
+        }
+
+        async fn klines(
+            &self,
+            _symbol: &str,
+            _interval: &str,
+            _limit: usize,
+        ) -> Result<Vec<Candle>, ExchangeError> {
+            Ok(Vec::new())
+        }
+
+        async fn prices(&self, symbols: &[String]) -> Result<HashMap<String, f64>, ExchangeError> {
+            Ok(symbols
+                .iter()
+                .map(|symbol| (symbol.clone(), 100.0))
+                .collect())
+        }
+
+        async fn order_book(
+            &self,
+            _symbol: &str,
+            _depth: usize,
+        ) -> Result<OrderBook, ExchangeError> {
+            Ok(OrderBook {
+                bids: Vec::new(),
+                asks: Vec::new(),
+            })
+        }
+    }
+
+    struct EmergencyBroker;
+
+    #[async_trait]
+    impl Broker for EmergencyBroker {
+        async fn balances(&self) -> Result<BTreeMap<String, f64>, ExchangeError> {
+            Ok(BTreeMap::new())
+        }
+
+        async fn free_balance(&self, _asset: &str) -> Result<f64, ExchangeError> {
+            Ok(1.0)
+        }
+
+        async fn buy_market(
+            &self,
+            _symbol: &str,
+            _quantity: &str,
+            _client_order_id: &str,
+            _limits: crate::exchange::BuyLimits,
+        ) -> Result<crate::domain::Fill, ExchangeError> {
+            Err(ExchangeError::State(
+                "no se debe comprar en la emergencia".to_string(),
+            ))
+        }
+
+        async fn sell_market(
+            &self,
+            symbol: &str,
+            quantity: &str,
+            client_order_id: &str,
+        ) -> Result<crate::domain::Fill, ExchangeError> {
+            let qty = quantity.parse::<f64>().unwrap_or(0.0);
+            let fee = qty * 100.0 * 0.0005;
+            Ok(crate::domain::Fill {
+                order_id: format!("sell-{symbol}"),
+                client_order_id: client_order_id.to_string(),
+                symbol: symbol.to_string(),
+                side: crate::domain::OrderSide::Sell,
+                executed_qty: qty,
+                quote_qty: qty * 100.0,
+                avg_price: 100.0,
+                status: "FILLED".to_string(),
+                fee_quote: fee,
+                fee_paid_quote: fee,
+                fee_pct: 0.05,
+                reference_price: 100.0,
+                best_bid: 100.0,
+                best_ask: 100.1,
+                spread_pct: 0.0,
+                slippage_pct: 0.0,
+                book_levels_used: 1,
+            })
+        }
+    }
+
+    fn emergency_position(symbol: &str, base: &str) -> Position {
+        let now = Utc::now();
+        Position {
+            id: format!("pos-{symbol}"),
+            symbol: symbol.to_string(),
+            base_asset: base.to_string(),
+            quantity: 1.0,
+            entry_price: 100.0,
+            initial_stop_loss: 90.0,
+            stop_loss: 90.0,
+            take_profit: 120.0,
+            highest_price: 100.0,
+            stop_loss_pct: 10.0,
+            take_profit_pct: 20.0,
+            trailing_stop_pct: 2.0,
+            breakeven_at_r: 1.0,
+            opened_at: now,
+            score: 70.0,
+            entry_order_id: format!("buy-{symbol}"),
+            entry_client_order_id: format!("client-buy-{symbol}"),
+            quote_invested: 100.05,
+            reasons: Vec::new(),
+            entry_fee_quote: 0.05,
+            entry_slippage_pct: 0.0,
+            entry_spread_pct: 0.0,
+            entry_reference_price: 100.0,
+            protection_order_id: None,
+            protection_price: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn emergency_close_all_sells_every_position_and_persists_manual_pause() {
+        use crate::agents::sell_monitor::SellMonitorAgent;
+
+        let dir = std::env::temp_dir().join(format!(
+            "pulso-dashboard-emergency-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let state_dir = dir.join("state");
+        tokio::fs::create_dir_all(state_dir.join("paper"))
+            .await
+            .expect("directorio temporal");
+        let mut rules = ExchangeInfo::default();
+        for (symbol, base, quote) in [("AAA-USDC", "AAA", "USDC"), ("BBB-USDC", "BBB", "USDC")] {
+            rules
+                .rules
+                .insert(symbol.to_string(), test_rule(symbol, base, quote));
+        }
+        let rules = Arc::new(rules);
+        let market: Arc<dyn MarketData> = Arc::new(EmergencyMarket);
+        let broker: Arc<dyn Broker> = Arc::new(EmergencyBroker);
+        let store = Arc::new(
+            PositionStore::load(state_dir.join("paper").join("positions.json"))
+                .await
+                .expect("store temporal"),
+        );
+        store
+            .insert(emergency_position("AAA-USDC", "AAA"))
+            .await
+            .expect("posición AAA");
+        store
+            .insert(emergency_position("BBB-USDC", "BBB"))
+            .await
+            .expect("posición BBB");
+        let risk_path = state_dir.join("paper").join("risk.json");
+        let risk = RiskHandle::load(risk_path.clone());
+        let cfg = Config {
+            state_dir: state_dir.clone(),
+            log_dir: dir.join("logs"),
+            trading_mode: TradingMode::Paper,
+            exchange: "bitvavo".to_string(),
+            quote_asset: "USDC".to_string(),
+            quote_assets: vec!["USDC".to_string()],
+            paper_fee_pct: 0.05,
+            ..Config::default()
+        };
+        let cfg_handle: SharedConfig = Arc::new(RwLock::new(cfg.clone()));
+        let (bus, mut events_rx) = EventBus::new(128);
+        let (manual_close, manual_rx) = ManualCloseHandle::new();
+        let agent = SellMonitorAgent::new(
+            cfg_handle.clone(),
+            market.clone(),
+            broker,
+            store.clone(),
+            rules.clone(),
+            bus.clone(),
+            risk.clone(),
+        );
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let task = tokio::spawn(async move { agent.run(shutdown_rx, manual_rx).await });
+
+        let execution = SavedExecution {
+            trading_mode: TradingMode::Paper,
+            credentials: None,
+            exchange: cfg.exchange.clone(),
+        };
+        let bot = BotControl::new();
+        let control = ConfigControl {
+            handle: cfg_handle.clone(),
+            path: state_dir.join("paper").join("config.json"),
+            bus: bus.clone(),
+            bot: bot.clone(),
+            execution: Arc::new(RwLock::new(execution)),
+            execution_path: state_dir.join("execution.json"),
+            state_dir: state_dir.clone(),
+            learning_dir: dir.join("learning"),
+            manual_close,
+            risk: risk.clone(),
+            rules,
+            markets_path: state_dir.join("exchanges").join("bitvavo.json"),
+            market,
+            store: store.clone(),
+            paper: None,
+            paper_settings_file: state_dir.join("paper").join("paper_settings.json"),
+            learning_job: Arc::new(tokio::sync::Mutex::new(None)),
+        };
+
+        let response = handle_emergency(&control, br#"{"action":"close_all"}"#).await;
+        assert_eq!(
+            response.status,
+            200,
+            "respuesta: {}",
+            String::from_utf8_lossy(&response.body)
+        );
+        let body: Value = serde_json::from_slice(&response.body).expect("JSON de respuesta");
+        assert_eq!(body["action"], "close_all");
+        assert_eq!(body["paused"], true);
+        assert_eq!(body["emergency"], true);
+        let closed = body["closed"].as_array().expect("lista closed");
+        assert_eq!(closed.len(), 2, "debe cerrar las dos posiciones: {body}");
+        assert_eq!(body["failed"].as_array().map(Vec::len), Some(0));
+        assert!(
+            closed.iter().any(|item| item["symbol"] == "AAA-USDC")
+                && closed.iter().any(|item| item["symbol"] == "BBB-USDC"),
+            "faltan símbolos cerrados: {closed:?}"
+        );
+        assert!(
+            store.snapshot().await.is_empty(),
+            "no debe quedar ninguna posición"
+        );
+        assert!(bot.is_paused(), "el control del bot debe estar en pausa");
+        let auto_pause = risk
+            .snapshot()
+            .auto_pause
+            .expect("pausa de emergencia persistida");
+        assert_eq!(auto_pause.kind, "emergency");
+        assert!(
+            auto_pause.reason.contains("emergencia"),
+            "{}",
+            auto_pause.reason
+        );
+        let persisted: Value = serde_json::from_str(
+            &tokio::fs::read_to_string(&risk_path)
+                .await
+                .expect("risk.json escrito"),
+        )
+        .expect("risk.json válido");
+        assert_eq!(persisted["auto_pause"]["kind"], "emergency");
+
+        let mut pause_events = 0usize;
+        let mut closed_events = 0usize;
+        while let Ok(event) = events_rx.try_recv() {
+            match event.event {
+                Event::RiskAutoPaused { kind, .. } if kind == "emergency" => pause_events += 1,
+                Event::PositionClosed { .. } => closed_events += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(
+            pause_events, 1,
+            "debe emitir un único RiskAutoPaused de emergencia"
+        );
+        assert_eq!(closed_events, 2, "deben emitirse dos PositionClosed");
+
+        // La reanudación manual quita la pausa persistida.
+        risk.clear_auto_pause();
+        bot.set_paused(false);
+        assert!(risk.snapshot().auto_pause.is_none());
+        assert!(!bot.is_paused());
+        let persisted: Value = serde_json::from_str(
+            &tokio::fs::read_to_string(&risk_path)
+                .await
+                .expect("risk.json tras reanudar"),
+        )
+        .expect("risk.json válido");
+        assert!(
+            persisted["auto_pause"].is_null(),
+            "auto_pause debe quedar limpio"
+        );
+
+        let _ = shutdown_tx.send(true);
+        let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
 }
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -4986,12 +5280,14 @@ async fn serve_connection(
             handle_execution_update(&state, &config, &body).await
         }
         ("POST", "/api/control") if is_json => handle_bot_control(&state, &config, &body).await,
+        ("POST", "/api/emergency") if is_json => handle_emergency(&config, &body).await,
         ("POST", "/api/positions/close") if is_json => handle_position_close(&config, &body).await,
         (
             "POST",
             "/api/config"
             | "/api/execution"
             | "/api/control"
+            | "/api/emergency"
             | "/api/positions/close"
             | "/api/markets"
             | "/api/learning/start"
@@ -5012,6 +5308,7 @@ async fn serve_connection(
             "/api/config"
             | "/api/execution"
             | "/api/control"
+            | "/api/emergency"
             | "/api/positions/close"
             | "/api/markets"
             | "/api/learning/start"

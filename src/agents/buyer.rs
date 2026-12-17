@@ -9,14 +9,15 @@ use crate::config::SharedConfig;
 use crate::control::BotControl;
 use crate::domain::{Position, TradeProposal, TradingMode};
 use crate::events::{Agent, Event, EventBus, EventLevel};
-use crate::exchange::{Broker, BuyLimits, ExchangeInfo};
-use crate::risk::RiskHandle;
+use crate::exchange::{Broker, BuyLimits, ExchangeInfo, MarketData, SymbolRules};
+use crate::risk::{correlation_rejection, portfolio_limit_violation, RiskHandle};
 use crate::store::PositionStore;
 
 /// Agente 4: ejecuta las compras a mercado y registra las posiciones abiertas.
 pub struct BuyerAgent {
     cfg: SharedConfig,
     broker: Arc<dyn Broker>,
+    market: Arc<dyn MarketData>,
     store: Arc<PositionStore>,
     rules: Arc<ExchangeInfo>,
     bus: EventBus,
@@ -31,6 +32,7 @@ impl BuyerAgent {
     pub fn new(
         cfg: SharedConfig,
         broker: Arc<dyn Broker>,
+        market: Arc<dyn MarketData>,
         store: Arc<PositionStore>,
         rules: Arc<ExchangeInfo>,
         bus: EventBus,
@@ -41,6 +43,7 @@ impl BuyerAgent {
         Self {
             cfg,
             broker,
+            market,
             store,
             rules,
             bus,
@@ -204,6 +207,10 @@ impl BuyerAgent {
                 self.reject(&symbol, &reason);
                 continue;
             }
+            if let Some(reason) = self.portfolio_rejection(&cfg, &proposal, &rule).await {
+                self.reject(&symbol, &reason);
+                continue;
+            }
             let client_order_id = if cfg.trading_mode == TradingMode::Live {
                 Uuid::new_v4().to_string()
             } else {
@@ -311,6 +318,8 @@ impl BuyerAgent {
                 entry_slippage_pct: fill.slippage_pct,
                 entry_spread_pct: fill.spread_pct,
                 entry_reference_price: fill.reference_price,
+                protection_order_id: None,
+                protection_price: None,
             };
 
             match self.store.insert(position.clone()).await {
@@ -318,8 +327,26 @@ impl BuyerAgent {
                     self.bus.emit(
                         Agent::Buyer,
                         EventLevel::Info,
-                        Event::PositionOpened { position },
+                        Event::PositionOpened {
+                            position: position.clone(),
+                        },
                     );
+                    if cfg.trading_mode == TradingMode::Live {
+                        if let Err(error) = self.place_initial_protection(&position, &rule).await {
+                            self.bus.emit(
+                                Agent::Buyer,
+                                EventLevel::Warn,
+                                Event::AgentError {
+                                    context: format!(
+                                        "comprador: protección nativa stopLoss de {symbol}"
+                                    ),
+                                    error: format!(
+                                        "{error}; la posición queda abierta y el vigilante de ventas reintentará colocarla"
+                                    ),
+                                },
+                            );
+                        }
+                    }
                 }
                 Err(error) => {
                     let reason = format!(
@@ -342,6 +369,95 @@ impl BuyerAgent {
                 }
             }
         }
+    }
+
+    async fn place_initial_protection(
+        &self,
+        position: &Position,
+        rule: &SymbolRules,
+    ) -> Result<(), String> {
+        let qty = rule.round_qty_down(position.quantity);
+        if qty <= 0.0 {
+            return Err("la cantidad de la posición es 0 tras redondear".to_string());
+        }
+        let quantity_str = rule.format_qty(qty);
+        let price_str = rule.format_price(position.stop_loss);
+        let client_order_id = Uuid::new_v4().to_string();
+        let order = self
+            .broker
+            .place_stop_loss(
+                &position.symbol,
+                &quantity_str,
+                &price_str,
+                &client_order_id,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        if let Err(error) = self
+            .store
+            .set_protection(&position.symbol, &order.order_id, position.stop_loss)
+            .await
+        {
+            self.bus.emit(
+                Agent::Buyer,
+                EventLevel::Error,
+                Event::AgentError {
+                    context: format!(
+                        "comprador: guardar protección nativa de {} en {}",
+                        position.symbol,
+                        self.store.path().display()
+                    ),
+                    error,
+                },
+            );
+        }
+        self.bus.emit(
+            Agent::Buyer,
+            EventLevel::Info,
+            Event::ProtectionOrder {
+                symbol: position.symbol.clone(),
+                order_id: order.order_id,
+                stop_price: position.stop_loss,
+                quantity: qty,
+                status: "colocada".to_string(),
+            },
+        );
+        Ok(())
+    }
+
+    async fn portfolio_rejection(
+        &self,
+        cfg: &crate::config::Config,
+        proposal: &TradeProposal,
+        rule: &SymbolRules,
+    ) -> Option<String> {
+        let snapshot = self.risk.portfolio_snapshot();
+        if let Some(reason) = portfolio_limit_violation(
+            cfg,
+            &snapshot,
+            &rule.base_asset,
+            &rule.quote_asset,
+            proposal.notional_quote,
+        ) {
+            return Some(format!("riesgo de cartera: {reason}"));
+        }
+        if cfg.max_correlation > 0.0 {
+            let positions = self.store.snapshot().await;
+            if !positions.is_empty() {
+                if let Some(reason) = correlation_rejection(
+                    &self.market,
+                    cfg,
+                    &positions,
+                    &proposal.symbol,
+                    &rule.quote_asset,
+                )
+                .await
+                {
+                    return Some(format!("riesgo de cartera: {reason}"));
+                }
+            }
+        }
+        None
     }
 
     fn block_purchases(&self, reason: String) {
@@ -410,11 +526,49 @@ mod tests {
         calls: Arc<AtomicUsize>,
     }
 
+    struct NoMarket;
+
+    #[async_trait]
+    impl MarketData for NoMarket {
+        async fn exchange_info(&self) -> Result<ExchangeInfo, ExchangeError> {
+            Ok(ExchangeInfo::default())
+        }
+        async fn tickers_24h(&self) -> Result<Vec<crate::domain::Ticker24h>, ExchangeError> {
+            Ok(Vec::new())
+        }
+        async fn klines(
+            &self,
+            _symbol: &str,
+            _interval: &str,
+            _limit: usize,
+        ) -> Result<Vec<crate::domain::Candle>, ExchangeError> {
+            Err(ExchangeError::State(
+                "mercado no usado en la prueba".to_string(),
+            ))
+        }
+        async fn prices(
+            &self,
+            _symbols: &[String],
+        ) -> Result<std::collections::HashMap<String, f64>, ExchangeError> {
+            Ok(std::collections::HashMap::new())
+        }
+        async fn order_book(
+            &self,
+            _symbol: &str,
+            _depth: usize,
+        ) -> Result<crate::exchange::OrderBook, ExchangeError> {
+            Ok(crate::exchange::OrderBook {
+                bids: Vec::new(),
+                asks: Vec::new(),
+            })
+        }
+    }
+
     #[async_trait]
     impl Broker for NeverCalledBroker {
         async fn balances(&self) -> Result<BTreeMap<String, f64>, ExchangeError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            Ok(BTreeMap::new())
+            Ok(BTreeMap::from([("USDC".to_string(), 1000.0)]))
         }
 
         async fn free_balance(&self, _asset: &str) -> Result<f64, ExchangeError> {
@@ -489,6 +643,7 @@ mod tests {
         let buyer = BuyerAgent::new(
             cfg,
             broker,
+            Arc::new(NoMarket),
             store,
             rules,
             bus.clone(),
@@ -553,6 +708,7 @@ mod tests {
         let buyer = BuyerAgent::new(
             cfg,
             broker,
+            Arc::new(NoMarket),
             store,
             Arc::new(exchange),
             bus,
@@ -582,6 +738,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn portfolio_exposure_limit_rejects_purchase_before_broker_order() {
+        use crate::exchange::SymbolRules;
+        use crate::risk::PortfolioSnapshot;
+
+        let mut config = Config::default();
+        config.exchange_markets.quotes.insert(
+            "USDC".to_string(),
+            crate::config::QuoteGroupSelection {
+                all: true,
+                bases: Vec::new(),
+            },
+        );
+        let cfg: SharedConfig = Arc::new(RwLock::new(config));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let broker: Arc<dyn Broker> = Arc::new(NeverCalledBroker {
+            calls: calls.clone(),
+        });
+        let dir = std::env::temp_dir().join(format!("pulso-buyer-portfolio-{}", Uuid::new_v4()));
+        let store = Arc::new(
+            PositionStore::load(dir.join("positions.json"))
+                .await
+                .expect("store temporal"),
+        );
+        let mut exchange = ExchangeInfo::default();
+        exchange.rules.insert(
+            "ADA-USDC".to_string(),
+            SymbolRules {
+                symbol: "ADA-USDC".to_string(),
+                base_asset: "ADA".to_string(),
+                quote_asset: "USDC".to_string(),
+                status: "TRADING".to_string(),
+                tick_size: "0.0001".to_string(),
+                step_size: "1".to_string(),
+                min_qty: 1.0,
+                max_qty: 1_000_000.0,
+                min_notional: 1.0,
+                max_notional: None,
+            },
+        );
+        let risk = RiskHandle::in_memory();
+        risk.set_portfolio(PortfolioSnapshot {
+            equity_quote: 1000.0,
+            cash_quote: 200.0,
+            positions_value_quote: 800.0,
+            total_exposure_quote: 800.0,
+            exposure_by_base: BTreeMap::from([("BTC".to_string(), 800.0)]),
+            exposure_by_quote: BTreeMap::from([("USDC".to_string(), 800.0)]),
+            fx_rates: BTreeMap::from([("USDC".to_string(), 1.0)]),
+            valuation_quote: "USDC".to_string(),
+            valuation_complete: true,
+            missing_fx_quotes: Vec::new(),
+            updated_at: Some(chrono::Utc::now()),
+        });
+        let (bus, mut rx) = EventBus::new(16);
+        let buyer = BuyerAgent::new(
+            cfg,
+            broker,
+            Arc::new(NoMarket),
+            store,
+            Arc::new(exchange),
+            bus,
+            BotControl::new(),
+            ReconciliationHandle::new(),
+            risk,
+        );
+
+        buyer.process(vec![proposal("ADA-USDC")]).await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "solo debe consultar saldos; no debe enviar orden"
+        );
+        let event: TradingEvent =
+            tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
+                .await
+                .expect("evento de rechazo")
+                .expect("bus abierto");
+        assert!(
+            event.summary().contains("riesgo de cartera")
+                && event.summary().contains("exposición total"),
+            "summary={}",
+            event.summary()
+        );
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
     async fn risk_pause_and_cooldown_reject_purchases_without_calling_broker() {
         let cfg: SharedConfig = Arc::new(RwLock::new(Config::default()));
         let calls = Arc::new(AtomicUsize::new(0));
@@ -604,6 +847,7 @@ mod tests {
         let buyer = BuyerAgent::new(
             cfg.clone(),
             broker.clone(),
+            Arc::new(NoMarket),
             store.clone(),
             rules.clone(),
             bus.clone(),
@@ -634,6 +878,7 @@ mod tests {
         let buyer_paused = BuyerAgent::new(
             cfg,
             broker,
+            Arc::new(NoMarket),
             store,
             rules,
             bus,

@@ -720,6 +720,58 @@ def count_errors(snapshot):
     return sum(1 for event in events if isinstance(event, dict) and event.get("level") == "error")
 
 
+def downsample_curve(points, max_points=80):
+    """Reduce una curva de capital conservando primero, último y puntos intermedios."""
+    if not isinstance(points, list) or not points:
+        return []
+    if len(points) <= max_points:
+        return points
+    step = (len(points) - 1) / float(max_points - 1)
+    sampled = []
+    for i in range(max_points):
+        idx = int(round(i * step))
+        if sampled and sampled[-1] is points[idx]:
+            continue
+        sampled.append(points[idx])
+    return sampled
+
+
+def extract_equity_curve(analytics, snapshot, starting_balance=None, max_points=80):
+    """Extrae la curva de capital del candidato en formato compacto y comparable."""
+    raw = []
+    if isinstance(analytics, dict) and isinstance(analytics.get("equity_curve"), list):
+        raw = analytics["equity_curve"]
+    elif isinstance(snapshot, dict) and isinstance(snapshot.get("equity_curve"), list):
+        raw = snapshot["equity_curve"]
+    if not isinstance(raw, list):
+        return []
+    points = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        equity = entry.get("equity")
+        if not isinstance(equity, (int, float)) or not math.isfinite(float(equity)):
+            continue
+        points.append(
+            {
+                "ts": entry.get("ts"),
+                "equity": round(float(equity), 6),
+                "open_positions": int(entry.get("open_positions") or 0),
+            }
+        )
+    if not points:
+        return []
+    base = None
+    if isinstance(starting_balance, (int, float)) and float(starting_balance) > 0:
+        base = float(starting_balance)
+    elif points[0]["equity"] > 0:
+        base = points[0]["equity"]
+    if base:
+        for point in points:
+            point["return_pct"] = round((point["equity"] / base - 1.0) * 100.0, 4)
+    return downsample_curve(points, max_points)
+
+
 def evaluate_candidate(candidate_dir, min_trades):
     state_dir = Path(candidate_dir) / "state" / "paper"
     analytics_path = state_dir / "analytics.json"
@@ -741,7 +793,9 @@ def evaluate_candidate(candidate_dir, min_trades):
         "fitness": -100.0,
         "valid": False,
         "invalid_reason": None,
+        "equity_curve": [],
     }
+    starting_balance = None
     if isinstance(analytics, dict) and isinstance(analytics.get("trades"), list):
         trades = analytics["trades"]
         metrics["trades"] = len(trades)
@@ -756,6 +810,8 @@ def evaluate_candidate(candidate_dir, min_trades):
         perf = snapshot.get("performance") or {}
         risk_view = snapshot.get("risk") or {}
         starting = perf.get("starting_balance") if isinstance(perf, dict) else None
+        if isinstance(starting, (int, float)) and float(starting) > 0:
+            starting_balance = float(starting)
         if isinstance(perf, dict):
             if perf.get("total_return_pct") is not None:
                 metrics["return_pct"] = float(perf.get("total_return_pct") or 0.0)
@@ -775,6 +831,7 @@ def evaluate_candidate(candidate_dir, min_trades):
         metrics["errors"] = count_errors(snapshot)
     elif isinstance(risk, dict):
         metrics["auto_pause_reason"] = (risk.get("auto_pause") or {}).get("reason") if isinstance(risk.get("auto_pause"), dict) else None
+    metrics["equity_curve"] = extract_equity_curve(analytics, snapshot, starting_balance)
 
     pf = metrics["profit_factor"]
     pf_term = min(max(pf, 0.0), 3.0) if math.isfinite(pf) else 3.0
@@ -894,6 +951,7 @@ def metric_summary(record):
         "fees_quote": record["fees_quote"],
         "errors": record["errors"],
         "auto_pause_reason": record["auto_pause_reason"],
+        "equity_curve": record.get("equity_curve") or [],
     }
 
 
@@ -1477,6 +1535,7 @@ def main():
                             "win_rate_pct": top["win_rate_pct"],
                             "fees_quote": top["fees_quote"],
                             "auto_pause_reason": top["auto_pause_reason"],
+                            "equity_curve": top.get("equity_curve") or [],
                             "config": top["config"],
                             "valid": True,
                             "promoted": False,

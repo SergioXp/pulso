@@ -175,6 +175,39 @@ impl PositionStore {
             .map_err(|error| format!("{error:#}"))
     }
 
+    /// Guarda el id y precio de la orden de protección nativa de una posición.
+    pub async fn set_protection(
+        &self,
+        symbol: &str,
+        order_id: &str,
+        price: f64,
+    ) -> Result<(), String> {
+        let mut guard = self.positions.lock().await;
+        let Some(index) = guard.iter().position(|p| p.symbol == symbol) else {
+            return Err(format!("no existe una posición abierta para {symbol}"));
+        };
+        guard[index].protection_order_id = Some(order_id.to_string());
+        guard[index].protection_price = Some(price);
+        let snapshot = guard.clone();
+        persist_positions_with_retry(&self.path, &snapshot)
+            .await
+            .map_err(|error| format!("{error:#}"))
+    }
+
+    /// Borra la orden de protección nativa registrada en una posición.
+    pub async fn clear_protection(&self, symbol: &str) -> Result<(), String> {
+        let mut guard = self.positions.lock().await;
+        let Some(index) = guard.iter().position(|p| p.symbol == symbol) else {
+            return Ok(());
+        };
+        guard[index].protection_order_id = None;
+        guard[index].protection_price = None;
+        let snapshot = guard.clone();
+        persist_positions_with_retry(&self.path, &snapshot)
+            .await
+            .map_err(|error| format!("{error:#}"))
+    }
+
     /// Reintenta guardar el estado actual en memoria (por ejemplo tras un cierre de posición).
     pub async fn retry_persist(&self) -> Result<(), String> {
         let snapshot = self.snapshot().await;
@@ -287,6 +320,8 @@ mod tests {
             entry_slippage_pct: 0.0,
             entry_spread_pct: 0.1,
             entry_reference_price: 100.0,
+            protection_order_id: None,
+            protection_price: None,
         }
     }
 
@@ -327,5 +362,93 @@ mod tests {
             validate_loaded_positions(&[position.clone(), position], Path::new("positions.json"))
                 .unwrap_err();
         assert!(error.to_string().contains("más de una posición"));
+    }
+
+    #[tokio::test]
+    async fn reloads_open_positions_and_native_protection_after_restart() {
+        let root =
+            std::env::temp_dir().join(format!("pulso-store-restart-{}", uuid::Uuid::new_v4()));
+        let path = root.join("positions.json");
+        {
+            let store = PositionStore::load(path.clone()).await.expect("store");
+            let mut position = sample_position();
+            position.protection_order_id = Some("stop-123".to_string());
+            position.protection_price = Some(90.0);
+            store.insert(position).await.expect("insertar");
+        }
+        let reloaded = PositionStore::load(path).await.expect("recargar");
+        let positions = reloaded.snapshot().await;
+        assert_eq!(positions.len(), 1);
+        assert_eq!(positions[0].symbol, "TEST-USDC");
+        assert_eq!(
+            positions[0].protection_order_id.as_deref(),
+            Some("stop-123")
+        );
+        assert_eq!(positions[0].protection_price, Some(90.0));
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    #[tokio::test]
+    async fn resize_persist_failure_updates_memory_and_retry_recovers_file() {
+        let root =
+            std::env::temp_dir().join(format!("pulso-store-resize-{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir_all(&root).await.expect("dir");
+        let path = root.join("positions.json");
+        let store = PositionStore::load(path.clone()).await.expect("store");
+        store.insert(sample_position()).await.expect("insertar");
+        // Se sustituye la carpeta por un archivo para forzar el fallo de guardado.
+        tokio::fs::remove_dir_all(&root).await.expect("borrar dir");
+        tokio::fs::write(&root, b"bloqueado")
+            .await
+            .expect("bloquear");
+
+        let error = store
+            .resize_position("TEST-USDC", 0.6, 60.03, 0.03)
+            .await
+            .expect_err("debe fallar el guardado");
+        assert!(error.contains("no se pudo"), "error={error}");
+        let positions = store.snapshot().await;
+        assert!((positions[0].quantity - 0.6).abs() < 1e-12);
+        assert!((positions[0].quote_invested - 60.03).abs() < 1e-12);
+        assert!(store.retry_persist().await.is_err());
+
+        tokio::fs::remove_file(&root).await.expect("desbloquear");
+        tokio::fs::create_dir_all(&root).await.expect("recrear dir");
+        store.retry_persist().await.expect("reintento");
+        let reloaded = PositionStore::load(path).await.expect("recargar");
+        let positions = reloaded.snapshot().await;
+        assert!((positions[0].quantity - 0.6).abs() < 1e-12);
+        assert!((positions[0].quote_invested - 60.03).abs() < 1e-12);
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    #[tokio::test]
+    async fn remove_persist_failure_removes_from_memory_and_can_retry_persist() {
+        let root =
+            std::env::temp_dir().join(format!("pulso-store-remove-{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir_all(&root).await.expect("dir");
+        let path = root.join("positions.json");
+        let store = PositionStore::load(path.clone()).await.expect("store");
+        store.insert(sample_position()).await.expect("insertar");
+        tokio::fs::remove_dir_all(&root).await.expect("borrar dir");
+        tokio::fs::write(&root, b"bloqueado")
+            .await
+            .expect("bloquear");
+
+        let result = store.remove("TEST-USDC").await;
+        assert!(matches!(result, RemoveResult::PersistFailed { .. }));
+        assert_eq!(
+            store.len().await,
+            0,
+            "no debe quedar en memoria para no revender"
+        );
+        assert!(store.retry_persist().await.is_err());
+
+        tokio::fs::remove_file(&root).await.expect("desbloquear");
+        tokio::fs::create_dir_all(&root).await.expect("recrear dir");
+        store.retry_persist().await.expect("reintento");
+        let reloaded = PositionStore::load(path).await.expect("recargar");
+        assert!(reloaded.snapshot().await.is_empty());
+        let _ = tokio::fs::remove_dir_all(&root).await;
     }
 }

@@ -109,6 +109,17 @@ impl SymbolRules {
         let units = (value / tick).round().max(Decimal::ZERO);
         (units * tick).to_f64().unwrap_or(price)
     }
+
+    /// Formatea un precio como múltiplo exacto de tickSize, sin notación científica.
+    pub fn format_price(&self, price: f64) -> String {
+        if !price.is_finite() || price <= 0.0 {
+            return "0".to_string();
+        }
+        let tick = self.tick_decimal();
+        let value = f64_to_decimal(price);
+        let units = (value / tick).round().max(Decimal::ZERO);
+        (units * tick).normalize().to_string()
+    }
 }
 
 fn f64_to_decimal(value: f64) -> Decimal {
@@ -306,6 +317,24 @@ impl AssetBalance {
     pub fn total(self) -> f64 {
         self.available + self.in_order
     }
+}
+
+/// Orden de protección nativa colocada en el exchange.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtectionOrder {
+    pub order_id: String,
+    pub status: String,
+}
+
+/// Estado de la orden stopLoss nativa consultada en el exchange.
+#[derive(Debug, Clone)]
+pub enum ProtectionStatus {
+    /// Sigue abierta esperando el disparador.
+    Open,
+    /// Ya se ejecutó (total o parcialmente) y devuelve el fill real.
+    Filled(Fill),
+    /// Se canceló, expiró o rechazó sin ejecución.
+    Inactive,
 }
 
 /// Orden abierta en el exchange, resumida para la reconciliación.
@@ -531,6 +560,39 @@ pub trait Broker: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Coloca una orden nativa de stop loss (venta a mercado al cruzar `stop_price`).
+    /// Solo los brokers live la implementan; en papel no se usa.
+    async fn place_stop_loss(
+        &self,
+        _symbol: &str,
+        _quantity: &str,
+        _stop_price: &str,
+        _client_order_id: &str,
+    ) -> Result<ProtectionOrder, ExchangeError> {
+        Err(ExchangeError::State(
+            "protección nativa no disponible en este broker".to_string(),
+        ))
+    }
+
+    /// Cancela una orden nativa de protección por su id.
+    async fn cancel_stop_loss(&self, _symbol: &str, _order_id: &str) -> Result<(), ExchangeError> {
+        Err(ExchangeError::State(
+            "protección nativa no disponible en este broker".to_string(),
+        ))
+    }
+
+    /// Consulta una orden nativa de protección para saber si sigue abierta o ya se ejecutó.
+    async fn protection_status(
+        &self,
+        _symbol: &str,
+        _order_id: &str,
+        _reference_price: f64,
+    ) -> Result<ProtectionStatus, ExchangeError> {
+        Err(ExchangeError::State(
+            "consulta de protección nativa no disponible en este broker".to_string(),
+        ))
+    }
+
     /// Compra a mercado. `quantity` ya debe estar formateada con el stepSize del par.
     /// El broker debe rechazar la orden antes de tocar la wallet si el libro real supera
     /// los límites de spread o deslizamiento de compra.
@@ -603,6 +665,8 @@ mod tests {
         assert_eq!(rules.round_qty_down(1425011.9), 1425011.0);
         let price = rules.round_price(0.00000352215);
         assert!((price - 0.0000035222).abs() < 1e-15, "price={price}");
+        assert_eq!(rules.format_price(0.00000352215), "0.0000035222");
+        assert_eq!(rules.format_price(45345.426), "45345.426");
     }
 
     #[test]

@@ -14,7 +14,7 @@ Bot de trading **spot** en Rust para operar pares de **Bitvavo** con datos públ
 
 > **Aviso de dinero real.** El modo papel es el predeterminado y no usa claves. Si activas el modo live, el bot enviará órdenes de mercado reales a Bitvavo con tu saldo real. Empieza con importes pequeños y revisa los límites de riesgo. El cambio de modo se aplica al reiniciar y nunca mezcla estado paper con live.
 
-> **Estado del proyecto.** El modo papel es el modo recomendado y está cubierto por pruebas y autoprueba de integración. El modo live está implementado, pero no se ha validado con una cuenta real en este repositorio. Los stops y take profits los vigila el bot, no son órdenes nativas de Bitvavo.
+> **Estado del proyecto.** El modo papel es el modo recomendado y está cubierto por pruebas y autoprueba de integración. El modo live está implementado, pero no se ha validado con una cuenta real en este repositorio. El take profit y el trailing los vigila el bot; en live, el stop loss se envía además como orden nativa stopLoss de Bitvavo como respaldo.
 
 ## Capturas
 
@@ -71,16 +71,19 @@ La carpeta `dist/` es un artefacto local y no se versiona.
 
 - **Puerto dinámico y panel más ligero:** si el puerto del dashboard está ocupado por otro programa, el bot prueba los 20 siguientes y escribe la URL real en `state/dashboard.json`; si ya hay otra instancia de Pulso, no arranca una segunda. La app macOS lee ese archivo y reconecta sola. El panel reduce el sondeo a 4 s, espacia la lectura de saldos privados en live (15 s) y evita redibujar gráfica, eventos y métricas sin cambios.
 - **Reconciliación live al arrancar y periódica:** en modo live compara las posiciones locales con los saldos reales (disponible + bloqueado en órdenes) y las órdenes abiertas de Bitvavo. Si no coinciden, bloquea compras nuevas, lo registra en el log y muestra un aviso en el panel; las ventas y el cierre manual siguen activos. Intervalo configurable con `RECONCILE_INTERVAL_SECS` (60 s por defecto).
-- **Límites de riesgo:** enfriamiento por símbolo tras stop loss (`COOLDOWN_AFTER_STOP_MINUTES`), pérdida diaria máxima (`MAX_DAILY_LOSS_PCT`) y drawdown máximo (`MAX_DRAWDOWN_PCT`). Al superar la pérdida diaria o el drawdown, el bot se pausa automáticamente, bloquea compras y emite `RiskAutoPaused`; se reanuda a mano desde el panel. `0` desactiva cada límite.
-- **Métricas persistentes:** el capital inicial real, el pico y drawdown máximo, y el inicio del día se guardan en `state/<modo>/risk.json`. Sobreviven a reinicios y no se reinician con depósitos o retiradas. «PnL de hoy» incluye la variación de posiciones abiertas.
+- **Límites de riesgo:** enfriamiento por símbolo tras stop loss (`COOLDOWN_AFTER_STOP_MINUTES`), pérdida diaria máxima (`MAX_DAILY_LOSS_PCT`) y drawdown máximo (`MAX_DRAWDOWN_PCT`). Al superar la pérdida diaria o el drawdown, el bot se pausa automáticamente, bloquea compras y emite `RiskAutoPaused`; se reanuda a mano desde el panel. `0` desactiva cada límite. El control lo ejecuta un agente de riesgo independiente del dashboard, que calcula la cartera a mercado, publica el snapshot que usan los límites de cartera y mide el capital operativo solo por PnL (capital inicial + realizado + abierto neto), sin contar depósitos ni retiradas. Una valoración incompleta no actualiza la curva operativa ni provoca pausas o reanudaciones falsas.
+- **Límites de cartera:** exposición total máxima (`MAX_PORTFOLIO_EXPOSURE_PCT`, 80 %), concentración por moneda base (`MAX_BASE_CONCENTRATION_PCT`, 40 %), concentración por cotización (`MAX_QUOTE_CONCENTRATION_PCT`, 80 %) y correlación de rentabilidades (`MAX_CORRELATION`, 0,85, calculada con velas reales y mínimo 20 retornos comunes; si no se puede verificar, la compra se rechaza). `0` desactiva cada límite. El comprador los comprueba antes de ejecutar. Si falta un tipo de cambio o la cartera no se puede valorar, la compra se rechaza: el snapshot marca `valuation_complete = false` y `missing_fx_quotes`, y nunca sustituye una tasa ausente por 1,0.
+- **Protección nativa en live:** tras la compra se coloca una orden `stopLoss` de venta en Bitvavo como respaldo; se recrea al subir el trailing y se cancela antes de vender o cerrar. La reconciliación ignora las órdenes de protección propias.
+- **Botón de emergencia:** pausa persistente (solo se quita con reanudación manual) y cierre de todas las posiciones abiertas con el flujo de venta manual.
+- **Métricas persistentes:** el capital inicial real, el pico y drawdown máximo, el inicio del día y el PnL realizado por cotización se guardan en `state/<modo>/risk.json`. Sobreviven a reinicios y no se reinician con depósitos o retiradas. «PnL de hoy» incluye la variación de posiciones abiertas.
 - **Ventas con bid/ask:** las cotizaciones de posiciones usan `/ticker/24h`; el **bid** (precio al que se puede vender) dispara take profit, stop loss, trailing y cierre manual, y el último precio se usa para la marca y el PnL.
 - **Backtest histórico (`--backtest`):** descarga velas reales de Bitvavo, simula la estrategia con comisiones y deslizamiento y la compara con mantener el activo (BTC y ETH por defecto).
 - **Modo aprendizaje (`scripts/learning.py`):** orquestador en Python sin dependencias que lanza varias instancias aisladas en papel, las puntúa, conserva las mejores y genera mutaciones/cruces para las siguientes generaciones. Ver [`docs/MODO_APRENDIZAJE.md`](docs/MODO_APRENDIZAJE.md).
-- **Stops no nativos, riesgo visible:** los stops y objetivos los vigila el bot cada 10 s; si el bot se apaga, el Mac se suspende o falla internet, no hay stop en Bitvavo. El panel y la ayuda lo avisan de forma destacada.
+- **Stops y riesgo visible:** en papel, los stops y objetivos los vigila el bot cada 10 s. En live, el take profit y el trailing los vigila el bot y el stop loss tiene además una orden nativa `stopLoss` en Bitvavo como respaldo; si el bot se apaga, la protección nativa sigue activa, aunque el trailing no se actualiza hasta que el bot vuelve.
 - **Pausa y reanudación en caliente:** botón en la barra superior + `POST /api/control`. La pausa detiene scanner, analizador, filtro y comprador (no se abren compras nuevas). El vigilante de ventas **sigue activo** y puede cerrar posiciones abiertas por stop, take profit o trailing. Al reanudar se fuerza un escaneo inmediato sin reiniciar el proceso.
 - **Cierre manual de posiciones:** cada tarjeta de posición tiene un botón **Cerrar posición** que pide confirmación y ejecuta una venta a mercado con la misma validación de saldo, mínimos, comisiones y PnL que el vigilante (`POST /api/positions/close`). Funciona también en pausa; en live envía una orden real a Bitvavo.
 - **Contadores de escaneo:** Resumen y Mercado muestran cuándo fue el último escaneo y una cuenta atrás en vivo para el siguiente (`last_scan_at`, `next_scan_at`); en pausa indican «En pausa».
-- **Ayudas `(?)`:** cada campo editable de Configuración (32), y los campos de uso real, tienen un icono `(?)` con explicación al pasar el ratón y al enfocarlo con teclado.
+- **Ayudas `(?)`:** cada campo editable de Configuración (36), y los campos de uso real, tienen un icono `(?)` con explicación al pasar el ratón y al enfocarlo con teclado.
 - **Mercados por exchange con checks:** en **Configuración → Mercados por exchange** se eligen las monedas a operar en cada cotización que permita el exchange (EUR, USDC, etc.). Cada grupo tiene **Todas**, **Ninguna** y checks individuales; **Restaurar por defecto** marca solo la selección inicial de fábrica (USDC sin stablecoins). La selección se guarda por exchange en `state/<modo>/exchanges/<exchange>.json` y se aplica en caliente al siguiente escaneo. Si no existe, se siembra desde `QUOTE_ASSET`/`QUOTE_ASSETS` y las exclusiones legacy `EXCLUDED_BASES`/`EXCLUDED_SYMBOLS`.
 - **Multi-cotización:** se pueden operar varias cotizaciones a la vez (por ejemplo EUR y USDC). Cada posición y operación conserva su cotización; el panel convierte el capital y el PnL agregados a la moneda de valoración (`QUOTE_ASSET`) con el par de cambio del exchange. En papel, cada cotización habilitada recibe `PAPER_STARTING_QUOTE` al arrancar.
 - **Modo live desde Configuración:** apartado **Uso real (modo live)** para elegir paper/live, guardar API key, API secret y operator ID de Bitvavo y ajustar la comisión estimada live. Las claves se guardan en `state/live/secrets.json` (permisos `0600`), nunca se muestran completas ni se registran en logs. También se pueden pasar por entorno.
@@ -169,30 +172,31 @@ Detalles de ejecución live:
 | Claves privadas | No se usan | `state/live/secrets.json` o `BITVAVO_*` |
 | Latencia API | Real, cada llamada HTTP | Real, pública y privada |
 
-**Límites:** en papel la orden usa una foto del libro y asume ejecución inmediata. En live el exchange puede ejecutar parcialmente, tardar o rechazar; el bot consulta, cancela y reconcilia, pero el precio y la comisión finales dependen de Bitvavo. **Los stops y take profits no son órdenes nativas de Bitvavo:** los vigila el bot cada 10 s. Si el proceso está apagado, el Mac se suspende o falla internet, no hay stop en el exchange y la pérdida puede superar el nivel previsto. Esto es una herramienta técnica, no asesoramiento financiero.
+**Límites:** en papel la orden usa una foto del libro y asume ejecución inmediata. En live el exchange puede ejecutar parcialmente, tardar o rechazar; el bot consulta, cancela y reconcilia, pero el precio y la comisión finales dependen de Bitvavo. **En live, el stop loss se envía como orden nativa `stopLoss` de Bitvavo como respaldo; el take profit y el trailing los vigila el bot cada 10 s.** Si el bot se apaga, la orden nativa sigue protegiendo la posición, pero el trailing y el take profit no se actualizan y el stop nativo puede quedar en un nivel anterior; en modo papel no hay stops nativos y, si el bot se apaga, la pérdida puede superar el nivel previsto. Esto es una herramienta técnica, no asesoramiento financiero.
 
 ## Dashboard integrado
 
 Al arrancar se levanta un servidor local en `http://127.0.0.1:8787` (configurable). Si el puerto está ocupado por otro programa, prueba los 20 siguientes; si ya hay otra instancia de Pulso, no arranca una segunda. La URL real se escribe en `state/dashboard.json` y se borra al apagar. Cada 4 s actualiza los datos; la cuenta atrás de escaneo se refresca cada segundo. La app macOS (`macos/main.swift`, `scripts/build-macos-app.sh` → `dist/Pulso.app`) lee `state/dashboard.json`, abre la URL real y reintenta la conexión si el bot cambia de puerto.
 
-- **Resumen:** capital, saldo, posiciones, PnL, KPIs, curva de capital, rendimiento y posiciones abiertas. Incluye estado activo/en pausa, último escaneo, próximo escaneo con cuenta atrás, estado de la reconciliación live, pausa automática por riesgo y aviso de stops no nativos.
+- **Resumen:** capital, saldo, posiciones, PnL, KPIs, curva de capital, rendimiento y posiciones abiertas. Incluye estado activo/en pausa, último escaneo, próximo escaneo con cuenta atrás, estado de la reconciliación live, pausa automática por riesgo y botón de emergencia en la barra superior.
 - **Posiciones:** tarjetas con recuadros separados de mercado, entrada y objetivo; barra de posición entre stop y objetivo; avance desde la entrada hasta el objetivo; trailing, comisiones, PnL, motivos, enlace **Ver cotización ↗** a la página del par en Bitvavo y botón **Cerrar posición** para cerrar manualmente; wallet (simulada o real según modo).
 - **Mercado:** tarjetas con último escaneo, próximo escaneo, tickers, elegibles/candidatos y universo analizado; tabla detallada con indicadores y decisión del filtro.
 - **Operaciones:** histórico cerrado con desglose, exportación CSV y trazabilidad.
 - **Latencia API:** métricas reales por endpoint y últimas llamadas (incluye llamadas privadas en live).
 - **Registro:** eventos filtrables por nivel, agente y texto.
-- **Configuración:** **Uso real (modo live)** (modo, claves, operator ID, comisión estimada), perfiles y edición de los 32 campos con ayuda `(?)`, nota sobre activos base/símbolos excluidos y moneda cotizada, datos de solo lectura y reglas de `/markets`.
+- **Configuración:** **Uso real (modo live)** (modo, claves, operator ID, comisión estimada), perfiles y edición de los 36 campos con ayuda `(?)`, nota sobre activos base/símbolos excluidos y moneda cotizada, datos de solo lectura y reglas de `/markets`.
 - **Ayuda:** guía integrada actualizada (pausa, modos, live, cotizaciones, exclusiones, archivos y FAQ).
 
 Si la reconciliación live detecta un descuadre, aparece un aviso encima del contenido y el estado de sesión muestra «Compras bloqueadas» con el detalle. El snapshot incluye el objeto `reconciliation` (`enabled`, `blocked`, `checked_at`, `issues`, contadores) y `risk` (`auto_pause_reason`, `auto_pause_kind`, `active_cooldowns`).
 
-Botones de la barra superior: **Pausar / Reanudar**, ayuda `?`, actualizar ahora, tema claro/oscuro y exportar snapshot JSON.
+Botones de la barra superior: **Pausar / Reanudar**, **Emergencia** (pausa persistente y cierre de todas las posiciones abiertas, con confirmación), ayuda `?`, actualizar ahora, tema claro/oscuro y exportar snapshot JSON.
 
-Endpoints HTTP: `GET /`, `/styles.css`, `/app.js`, `/favicon.svg`, `/api/health`, `/api/dashboard`; `POST /api/config`, `/api/control`, `/api/execution` y `/api/positions/close`. Los `POST` exigen `Content-Type: application/json` y responden `415` si falta. El dashboard no tiene autenticación: por defecto escucha solo en `127.0.0.1`; cuando el bind es loopback valida `Host` y `Origin`, aplica CSP misma-origen, `X-Frame-Options: DENY`, `Permissions-Policy`, `Cross-Origin-Resource-Policy: same-origin` y un timeout total de petición de 10 s. No lo expongas a redes no confiables.
+Endpoints HTTP: `GET /`, `/styles.css`, `/app.js`, `/favicon.svg`, `/api/health`, `/api/dashboard`; `POST /api/config`, `/api/control`, `/api/execution`, `/api/positions/close` y `/api/emergency`. Los `POST` exigen `Content-Type: application/json` y responden `415` si falta. El dashboard no tiene autenticación: por defecto escucha solo en `127.0.0.1`; cuando el bind es loopback valida `Host` y `Origin`, aplica CSP misma-origen, `X-Frame-Options: DENY`, `Permissions-Policy`, `Cross-Origin-Resource-Policy: same-origin` y un timeout total de petición de 10 s. No lo expongas a redes no confiables.
 
 - `POST /api/control`: `{"paused": true|false}`. Devuelve estado y posiciones abiertas.
 - `POST /api/execution`: `{"mode":"paper"|"live","api_key":"...","api_secret":"...","operator_id":123,"live_fee_pct":0.25}`. Las claves vacías u omitidas conservan las guardadas; para activar live deben existir credenciales completas. Devuelve la configuración sin secretos.
 - `POST /api/positions/close`: `{"symbol":"BTC-USDC"}`. Cierra la posición abierta a mercado y devuelve `symbol`, `quantity_sold`, `exit_price`, `net_pnl_quote` y `net_pnl_pct`. Responde `404` si no existe la posición y `409` si no se pudo vender (saldo, mínimos o exchange).
+- `POST /api/emergency`: `{"action":"close_all"|"pause"}`. Activa una pausa de emergencia persistente que solo se quita con `POST /api/control {"paused":false}`; con `close_all` cierra todas las posiciones abiertas con el flujo manual y devuelve `closed` y `failed`.
 - `POST /api/config`: `{"preset":"default"|"low_risk"|"high_risk"}` o `{"values":{...}}`.
 
 ## Puesta en marcha
@@ -221,17 +225,21 @@ El smoke test usa un directorio temporal y un puerto libre (no toca `state/`, `l
 
 ### Backtest (`--backtest`)
 
-Descarga velas históricas reales de Bitvavo (públicas, sin claves; último tramo de hasta 1000 velas) y simula la estrategia con la misma lógica de indicadores, score, filtros, stop, objetivo, trailing y enfriamiento, aplicando comisión y deslizamiento en compras y ventas. Compara cada símbolo con **mantener** ese activo en el mismo periodo (también con costes).
+Descarga velas históricas reales de Bitvavo (públicas, sin claves; último tramo de hasta 1000 velas) y simula la estrategia con la misma lógica de indicadores, score, filtros, stop, objetivo, trailing y enfriamiento. Aplica comisión, deslizamiento base, mitad del spread y un impacto adicional por participación en el volumen de la vela. Genera dos vistas:
+
+- **Por símbolo:** una posición por símbolo a la vez, comparada con **mantener** ese activo (también con costes).
+- **Cartera multi-posición:** todos los símbolos comparten caja y respetan `MAX_OPEN_POSITIONS` y `MAX_NEW_POSITIONS_PER_SCAN`; incluye curva de capital, exposición media y posiciones concurrentes máximas.
+- **Holdout fuera de muestra:** separa el tramo final (30 % por defecto), calcula los indicadores con el histórico previo y solo permite entradas desde el corte, en ambos modos.
 
 ```bash
 ./target/release/trading-crypto-bot --backtest
-./target/release/trading-crypto-bot --backtest --symbols BTC-EUR,ETH-EUR,SOL-EUR --interval 1h --candles 1000 --fee 0.05 --slippage 0.10
+./target/release/trading-crypto-bot --backtest --symbols BTC-EUR,ETH-EUR,SOL-EUR --interval 1h --candles 1000 --fee 0.05 --slippage 0.10 --spread 0.10 --holdout-pct 30
 ./target/release/trading-crypto-bot --backtest --json
 ```
 
-- Flags: `--symbols` (lista separada por comas; por defecto `BTC-<QUOTE>,ETH-<QUOTE>`), `--interval` (por defecto el de la configuración, `1h`), `--candles` (60–1000, por defecto 1000), `--fee` (% por lado; por defecto la comisión del modo activo), `--slippage` (% por lado; por defecto 0,10 %) y `--json`.
+- Flags: `--symbols` (lista separada por comas; por defecto `BTC-<QUOTE>,ETH-<QUOTE>`), `--interval` (por defecto el de la configuración, `1h`), `--candles` (60–1000, por defecto 1000), `--fee` (% por lado; por defecto la comisión del modo activo), `--slippage` (% por lado; por defecto 0,10 %), `--spread` (% del punto medio; por defecto 0,10 %), `--holdout-pct` (porcentaje final fuera de muestra; 30 por defecto, 0 lo desactiva) y `--json` (imprime `{symbols, portfolio}` con curvas y holdout).
 - Usa la configuración editable guardada si existe (incluidos los perfiles y límites de riesgo).
-- Limitaciones: una posición por símbolo a la vez, sin simultaneidad entre símbolos, sin pausa diaria por drawdown en la simulación, y el tramo depende de lo que sirva Bitvavo. Un backtest positivo no garantiza resultados futuros.
+- Limitaciones: el backtest no modela pausas por pérdida diaria/drawdown ni los límites de cartera por concentración o correlación; el tramo depende de lo que sirva Bitvavo y un backtest positivo no garantiza resultados futuros.
 - Validación de la estrategia en papel: deja el bot funcionando varias semanas y compara el rendimiento del panel contra mantener BTC o ETH; el backtest sirve como primera criba, no como prueba definitiva.
 
 ### Modo aprendizaje (varias instancias en papel)
@@ -254,7 +262,7 @@ python3 scripts/learning.py --resume --run-dir learning/run-AAAAMMDD-HHMMSS
 
 - Opciones: `--hours`, `--instances` (1–8; recomendado 4), `--generation-hours`, `--validation-hours` (1 h por defecto; 0 la desactiva), `--base-port` (8790 por defecto; no toca el 8787), `--quote` (`USDC` o `EUR`), `--min-trades` (10 por defecto), `--target-trades` (10 por defecto; 0 lo desactiva), `--min-rate-limit` (20 por defecto; aborta si quedan 20 llamadas o menos, o menos del 5 % del límite), `--cache-ttl` (5 s por defecto; proxy local que comparte las respuestas públicas entre candidatos), `--resume`, `--seed`, `--run-dir`, `--bot-bin` y `--dry-run`. Requiere el binario compilado (`cargo build --release`).
 - El **control `default`** se incluye en cada generación para comparar en la misma ventana; los perfiles `low` y `high` arrancan la primera población. En las generaciones siguientes se muta un bloque por vez (filtro, riesgo o salidas) para reducir el espacio de búsqueda. `Ctrl+C` detiene los hijos y cierra la generación de forma ordenada; si un hijo no responde en 30 s se envía `SIGKILL`.
-- Resultados en `learning/run-AAAAMMDD-HHMMSS/`: `run.json`, `lineage.jsonl`, `history.jsonl`, `best.json` y, solo si supera la validación, `best-config.json`; por candidato `config.json`, `state/paper/...` y `logs/bot.log`. `learning/` está ignorado por git.
+- Resultados en `learning/run-AAAAMMDD-HHMMSS/`: `run.json`, `lineage.jsonl`, `history.jsonl`, `best.json` y, solo si supera la validación, `best-config.json`; por candidato `config.json`, `state/paper/...` y `logs/bot.log`. Cada candidato guarda una curva de capital reducida (`equity_curve` con retorno acumulado) en `lineage.jsonl`, `best.json` y resúmenes de validación; el panel **Aprendizaje** dibuja la comparación del mejor candidato frente al control default de su generación y una curva por candidato al desplegarlo. `learning/` está ignorado por git.
 - La promoción es manual: solo si `best.json` queda como promocionable se genera `best-config.json`; revísalo y cópialo a `state/paper/config.json` antes de arrancar, o aplícalo desde Configuración. El script no toca la instancia activa ni `state/paper/` del bot principal.
 - Para no saturar la API pública de Bitvavo usa `--instances 4` y ventanas largas. Revisa los logs de `learning/.../cand-*/logs/bot.log` si un candidato termina antes de tiempo; el panel **Aprendizaje** muestra el estado de la muestra y de la validación.
 
@@ -264,7 +272,7 @@ Todas las variables están en `.env.example`. Las variables de entorno del siste
 
 ### Perfiles y edición en caliente
 
-- **Perfiles:** «Mínimo riesgo», «Por defecto» y «Alto riesgo» aplican los 32 campos completos.
+- **Perfiles:** «Mínimo riesgo», «Por defecto» y «Alto riesgo» aplican los 36 campos completos.
 - **Guardar/Descartar:** los cambios sin guardar sobreviven al auto-refresco. El backend valida rangos, mínimos ≤ máximos, intervalos de velas y coherencia de riesgo.
 - **Persistencia:** escritura atómica en `state/paper/config.json` o `state/live/config.json` según el modo activo.
 - **Aplicación:** afecta a nuevos escaneos, compras, ventas y latidos; las posiciones abiertas conservan sus niveles.
@@ -272,8 +280,8 @@ Todas las variables están en `.env.example`. Las variables de entorno del siste
 | Perfil | Score | RSI | Vol. rel. | ATR % | Spread máx. | Desliz. máx. | Uptrend | Pos. máx. | Compras/escaneo | Riesgo/op. | Pos. máx. % | Stop máx. | Trailing | Equilibrio | Vol. mín. | Candidatos | Buffer |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **Mínimo riesgo** | 75 | 50–65 | ×1,3 | 0,8–4,0 | 0,30 % | 0,25 % | Sí | 2 | 1 | 0,4 % | 10 % | 4 % | 1,5 % | 0,5R | 25.000 | 8 | 1,0 % |
-| **Por defecto** | 65 | 45–70 | ×1,0 | 0,5–6,0 | 0,50 % | 0,40 % | Sí | 3 | 1 | 1,0 % | 25 % | 6 % | 2,0 % | 1,0R | 10.000 | 12 | 0,5 % |
-| **Alto riesgo** | 55 | 40–75 | ×0,8 | 0,4–8,0 | 1,00 % | 0,80 % | No (bajista bloqueada) | 5 | 2 | 2,0 % | 40 % | 8 % | 2,5 % | 1,0R | 5.000 | 15 | 1,0 % |
+| **Por defecto** | 65 | 45–70 | ×1,0 | 0,5–6,0 | 0,50 % | 0,40 % | Sí | 3 | 1 | 1,0 % | 25 % | 6 % | 2,0 % | 1,0R | 10.000 | 20 | 0,5 % |
+| **Alto riesgo** | 55 | 40–75 | ×0,8 | 0,4–8,0 | 1,00 % | 0,80 % | No (bajista bloqueada) | 5 | 2 | 2,0 % | 40 % | 8 % | 2,5 % | 1,0R | 5.000 | 25 | 1,0 % |
 
 | Perfil | Enfriamiento tras stop | Pérdida diaria máxima | Drawdown máximo |
 | --- | --- | --- | --- |
@@ -281,7 +289,13 @@ Todas las variables están en `.env.example`. Las variables de entorno del siste
 | **Por defecto** | 60 min | 3 % | 10 % |
 | **Alto riesgo** | 30 min | 6 % | 20 % |
 
-`0` en cualquiera de los tres límites lo desactiva. La pausa automática por pérdida diaria o drawdown se aplica en el bucle del dashboard: bloquea compras, emite `RiskAutoPaused` y deja el bot en pausa hasta que pulses **Reanudar** (si la condición sigue superada, se volverá a pausar).
+| Perfil | Exposición total máx. | Concentración base máx. | Concentración cotización máx. | Correlación máx. |
+| --- | --- | --- | --- | --- |
+| **Mínimo riesgo** | 50 % | 25 % | 50 % | 0,75 |
+| **Por defecto** | 80 % | 40 % | 80 % | 0,85 |
+| **Alto riesgo** | 100 % | 60 % | 100 % | 0,95 |
+
+`0` en cualquiera de los límites lo desactiva. La pausa automática por pérdida diaria o drawdown la aplica un agente de riesgo independiente del dashboard: calcula la cartera con saldos, marcas y cambios propios, bloquea compras, emite `RiskAutoPaused` y deja el bot en pausa hasta que pulses **Reanudar** (si la condición sigue superada, se volverá a pausar). La pausa del botón de emergencia es persistente y solo se quita con reanudación manual. Los límites de cartera (exposición, concentración por base y cotización y correlación) se comprueban en el comprador antes de cada compra; la correlación usa 60 velas reales y al menos 20 retornos comunes, y si no se puede verificar se rechaza la compra.
 
 ### Variables principales
 
@@ -300,7 +314,7 @@ Todas las variables están en `.env.example`. Las variables de entorno del siste
 | `HEARTBEAT_INTERVAL_SECS` | `60` | Cada cuántos segundos emite el latido. |
 | `RECONCILE_INTERVAL_SECS` | `60` | Solo live: cada cuántos segundos compara posiciones locales con saldos y órdenes abiertas de Bitvavo. |
 | `MIN_QUOTE_VOLUME` | `10000` | Volumen mínimo 24 h en la moneda cotizada. |
-| `MAX_CANDIDATES` | `12` | Máximo de pares que pasan al analizador por escaneo. |
+| `MAX_CANDIDATES` | `20` | Máximo de pares que pasan al analizador por escaneo. |
 | `EXCLUDED_BASES` / `EXCLUDED_SYMBOLS` | stablecoins/fiat / vacío | Legacy: solo se usan para sembrar la selección inicial si aún no existe `state/<modo>/exchanges/<exchange>.json`. Después se edita con checks en el panel. |
 | `ANALYSIS_INTERVAL` / `ANALYSIS_CANDLES` | `1h` / `100` | Temporalidad y velas del análisis (60–999 velas cerradas; máximo 999 porque la última vela está en formación). |
 | `MIN_SCORE` | `65` | Score técnico mínimo (0–100). |
@@ -322,8 +336,8 @@ Todas las variables están en `.env.example`. Las variables de entorno del siste
 | `TRAILING_STOP_PCT` | `2.0` | Trailing desde el máximo favorable; `0` lo desactiva. |
 | `BREAKEVEN_AT_R` | `1.0` | Múltiplo de R que activa el trailing y protege la entrada. |
 | `COOLDOWN_AFTER_STOP_MINUTES` | `60` | Minutos que no se recompra un símbolo tras cerrar por stop loss; `0` lo desactiva. |
-| `MAX_DAILY_LOSS_PCT` | `3.0` | Pérdida diaria máxima del capital operativo (incluye posiciones abiertas); al superarla se pausa el bot; `0` lo desactiva. |
-| `MAX_DRAWDOWN_PCT` | `10.0` | Drawdown máximo desde el pico histórico del capital operativo; persistente entre reinicios; `0` lo desactiva. |
+| `MAX_DAILY_LOSS_PCT` | `3.0` | Pérdida diaria máxima del capital operativo (incluye posiciones abiertas y no cuenta depósitos ni retiradas); al superarla se pausa el bot; `0` lo desactiva. |
+| `MAX_DRAWDOWN_PCT` | `10.0` | Drawdown máximo desde el pico histórico del capital operativo (sin depósitos ni retiradas); persistente entre reinicios; `0` lo desactiva. |
 | `PAPER_STARTING_QUOTE` | `1000` | Saldo inicial simulado en modo papel. |
 | `PAPER_FEE_PCT` | `0.05` | Comisión simulada por lado. |
 | `RUST_LOG` | `info` | Nivel de logs internos. |
@@ -335,8 +349,8 @@ state/
   execution.json            # modo guardado (paper/live) y comisión estimada live
   dashboard.json            # URL, host, puerto y PID del dashboard activo (se borra al apagar)
   paper/
-    config.json             # 32 campos editables
-    risk.json               # capital inicial, pico, drawdown, inicio del día, enfriamientos y pausa automática
+    config.json             # 36 campos editables
+    risk.json               # capital inicial, pico, drawdown, inicio del día, PnL realizado, enfriamientos y pausa automática
     positions.json          # posiciones abiertas
     paper_wallet.json       # saldos simulados
     analytics.json          # operaciones cerradas + curva de capital
@@ -364,7 +378,7 @@ logs/
 - **Modo papel por defecto:** no hay claves en el proyecto ni en `.env.example`; `.env` está ignorado por git.
 - **Claves live:** se guardan en `state/live/secrets.json` con permisos `0600` o se leen del entorno. Nunca se muestran completas en el panel ni se registran en logs o eventos. Aun así, están en disco local en texto claro con permisos de archivo: protege tu usuario y no copies esa carpeta.
 - **Dashboard sin autenticación:** escucha en `127.0.0.1` por defecto. Cualquiera con acceso a esa interfaz puede pausar el bot, cambiar configuración o guardar claves live; no lo expongas a redes no confiables. Los `POST` exigen `Content-Type: application/json`; en loopback se validan `Host` y `Origin`, con CSP misma-origen, `X-Frame-Options: DENY`, `Permissions-Policy`, `Cross-Origin-Resource-Policy: same-origin` y timeout de petición de 10 s.
-- **Stops vigilados por el bot, no nativos:** no son órdenes de Bitvavo. En pausa las posiciones abiertas se siguen vigilando; **si el proceso se apaga, el Mac se suspende o falla internet, no hay vigilancia ni ventas y la pérdida puede superar el stop previsto**. Por eso conviene mantener el equipo encendido y vigilado.
+- **Protección de las posiciones:** en papel los stops son niveles vigilados por el bot (no hay órdenes nativas). En live el stop loss se envía además a Bitvavo como orden nativa `stopLoss`, que sigue protegiendo la posición si el proceso se apaga; el take profit y el trailing los sigue gestionando el bot, y la orden nativa se cancela y recrea cuando sube el stop por trailing. Si el bot está en pausa, las posiciones abiertas se siguen vigilando. Sin conexión a internet o con el exchange caído, el take profit y el trailing no se ejecutan.
 - **Reconciliación live:** bloquea compras si las posiciones locales no coinciden con saldos y órdenes abiertas de Bitvavo, pero no corrige ni vende automáticamente esas diferencias. Revisa la cuenta y ajusta el estado antes de reanudar compras.
 - **Límites de liquidez:** el libro se consulta una vez por orden; en live las ejecuciones pueden ser parciales y el bot intenta cancelar y reconciliar.
 - **Riesgo:** herramienta técnica, no asesoramiento financiero. Los resultados pasados o simulados no garantizan resultados futuros.

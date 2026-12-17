@@ -217,6 +217,12 @@ pub struct Position {
     pub entry_spread_pct: f64,
     #[serde(default)]
     pub entry_reference_price: f64,
+    /// Orden de protección nativa (stopLoss) abierta en el exchange, solo en modo live.
+    #[serde(default)]
+    pub protection_order_id: Option<String>,
+    /// Precio de disparo de la orden de protección nativa.
+    #[serde(default)]
+    pub protection_price: Option<f64>,
 }
 
 impl Position {

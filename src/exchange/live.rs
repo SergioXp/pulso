@@ -18,7 +18,8 @@ use crate::metrics::{duration_ms, ApiCallRecord, ApiMetrics};
 
 use super::{
     check_buy_limits, quota_reset_block, rate_limit_block, walk_book, AssetBalance, Broker,
-    BuyLimits, ExchangeError, ExchangeInfo, MarketData, OpenOrder, RateLimitGate, RateLimitHeaders,
+    BuyLimits, ExchangeError, ExchangeInfo, MarketData, OpenOrder, ProtectionOrder,
+    ProtectionStatus, RateLimitGate, RateLimitHeaders,
 };
 
 type HmacSha256 = Hmac<Sha256>;
@@ -89,6 +90,17 @@ impl LiveBroker {
     fn with_polling(mut self, interval: Duration, attempts: usize) -> Self {
         self.poll_interval = interval;
         self.poll_attempts = attempts;
+        self
+    }
+
+    #[cfg(test)]
+    fn with_request_timeout(mut self, timeout: Duration) -> Self {
+        self.http = Client::builder()
+            .connect_timeout(timeout)
+            .timeout(timeout)
+            .user_agent("trading-crypto-bot/0.2 (test)")
+            .build()
+            .expect("cliente de prueba");
         self
     }
 
@@ -429,6 +441,99 @@ impl LiveBroker {
         }
     }
 
+    /// Coloca una orden nativa stopLoss (venta a mercado al cruzar el disparador).
+    async fn place_stop_loss_order(
+        &self,
+        symbol: &str,
+        quantity: &str,
+        stop_price: &str,
+        client_order_id: &str,
+    ) -> Result<ProtectionOrder, ExchangeError> {
+        let qty = parse_positive_qty(quantity)?;
+        let trigger = parse_positive_qty(stop_price)?;
+        Uuid::parse_str(client_order_id).map_err(|_| {
+            ExchangeError::State(format!(
+                "clientOrderId inválido para Bitvavo: '{client_order_id}' (debe ser UUID)"
+            ))
+        })?;
+        let rule = self
+            .rules
+            .get(symbol)
+            .ok_or_else(|| ExchangeError::State(format!("sin reglas de mercado para {symbol}")))?;
+        if !rule.is_trading() {
+            return Err(ExchangeError::OrderNotFilled(format!(
+                "el mercado {symbol} no está en estado TRADING"
+            )));
+        }
+        let body = json!({
+            "market": symbol,
+            "side": "sell",
+            "orderType": "stopLoss",
+            "operatorId": self.operator_id(),
+            "clientOrderId": client_order_id,
+            "amount": quantity,
+            "triggerAmount": stop_price,
+            "triggerType": "price",
+            "triggerReference": "bestBid",
+            "responseRequired": true,
+        });
+        let body = serde_json::to_string(&body).map_err(|e| {
+            ExchangeError::Parse(format!("no se pudo serializar la protección: {e}"))
+        })?;
+        let result = self
+            .request_json::<RawOrder>(
+                Method::POST,
+                "/order",
+                &[],
+                Some(body),
+                Some(symbol.to_string()),
+                "POST /order",
+            )
+            .await;
+        let order = match result {
+            Ok(order) => order,
+            Err(error) => {
+                let uncertain = match &error {
+                    ExchangeError::Http(_) => true,
+                    ExchangeError::Api { status, code, .. } => {
+                        *status >= 500 || *status == 408 || *code == 109
+                    }
+                    _ => false,
+                };
+                if !uncertain {
+                    return Err(error);
+                }
+                match self.fetch_order_by_client_id(symbol, client_order_id).await {
+                    Ok(order) => order,
+                    Err(_) => return Err(error),
+                }
+            }
+        };
+        if order.order_id.is_empty() {
+            return Err(ExchangeError::Parse(format!(
+                "Bitvavo no devolvió orderId para la protección stopLoss de {symbol} (cantidad={qty}, disparo={trigger})"
+            )));
+        }
+        let status = order.status.to_ascii_lowercase();
+        if matches!(
+            status.as_str(),
+            "canceled" | "cancelled" | "expired" | "rejected"
+        ) {
+            return Err(ExchangeError::OrderNotFilled(format!(
+                "la protección stopLoss de {symbol} quedó en estado {status}"
+            )));
+        }
+        if status == "filled" {
+            return Err(ExchangeError::State(format!(
+                "la protección stopLoss de {symbol} se ejecutó inmediatamente al colocarla; la posición debe revisarse"
+            )));
+        }
+        Ok(ProtectionOrder {
+            order_id: order.order_id,
+            status: order.status,
+        })
+    }
+
     async fn resolve_order(
         &self,
         symbol: &str,
@@ -675,6 +780,66 @@ impl Broker for LiveBroker {
     ) -> Result<Fill, ExchangeError> {
         self.market_order(symbol, quantity, OrderSide::Sell, client_order_id, None)
             .await
+    }
+
+    async fn place_stop_loss(
+        &self,
+        symbol: &str,
+        quantity: &str,
+        stop_price: &str,
+        client_order_id: &str,
+    ) -> Result<ProtectionOrder, ExchangeError> {
+        self.place_stop_loss_order(symbol, quantity, stop_price, client_order_id)
+            .await
+    }
+
+    async fn cancel_stop_loss(&self, symbol: &str, order_id: &str) -> Result<(), ExchangeError> {
+        if order_id.trim().is_empty() {
+            return Err(ExchangeError::State(
+                "id de orden de protección vacío".to_string(),
+            ));
+        }
+        self.cancel_order(symbol, order_id).await
+    }
+
+    async fn protection_status(
+        &self,
+        symbol: &str,
+        order_id: &str,
+        reference_price: f64,
+    ) -> Result<ProtectionStatus, ExchangeError> {
+        let rule = self
+            .rules
+            .get(symbol)
+            .ok_or_else(|| ExchangeError::State(format!("sin reglas de mercado para {symbol}")))?;
+        let order = self.fetch_order_by_id(symbol, order_id).await?;
+        let status = order.status.to_ascii_lowercase();
+        let terminal = matches!(
+            status.as_str(),
+            "filled" | "canceled" | "cancelled" | "expired" | "rejected"
+        );
+        if !terminal {
+            return Ok(ProtectionStatus::Open);
+        }
+        let filled_base = parse_optional_amount(order.filled_amount.as_deref());
+        let filled_quote = parse_optional_amount(order.filled_amount_quote.as_deref());
+        if filled_base > 0.0 && filled_quote > 0.0 {
+            let fill = order_to_fill(
+                &order,
+                symbol,
+                OrderSide::Sell,
+                order_id,
+                &rule.quote_asset,
+                &rule.base_asset,
+                reference_price,
+                0.0,
+                0.0,
+                0.0,
+                0,
+            )?;
+            return Ok(ProtectionStatus::Filled(fill));
+        }
+        Ok(ProtectionStatus::Inactive)
     }
 }
 

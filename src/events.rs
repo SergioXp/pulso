@@ -17,6 +17,7 @@ pub enum Agent {
     Buyer,
     SellMonitor,
     Reconcile,
+    Risk,
     Logger,
 }
 
@@ -30,6 +31,7 @@ impl Agent {
             Agent::Buyer => "buyer",
             Agent::SellMonitor => "sell_monitor",
             Agent::Reconcile => "reconcile",
+            Agent::Risk => "risk",
             Agent::Logger => "logger",
         }
     }
@@ -257,6 +259,13 @@ pub enum Event {
         reason: String,
         drawdown_pct: f64,
         daily_loss_pct: f64,
+    },
+    ProtectionOrder {
+        symbol: String,
+        order_id: String,
+        stop_price: f64,
+        quantity: f64,
+        status: String,
     },
     AgentError {
         context: String,
@@ -565,6 +574,17 @@ impl TradingEvent {
                 ..
             } => format!(
                 "Riesgo: PAUSA AUTOMÁTICA | {reason} | drawdown={drawdown_pct:.2}% | pérdida diaria={daily_loss_pct:.2}%"
+            ),
+            Event::ProtectionOrder {
+                symbol,
+                order_id,
+                stop_price,
+                quantity,
+                status,
+            } => format!(
+                "Protección nativa {symbol}: {status} | stop={} | cantidad={} | orden={order_id}",
+                fmt_price(*stop_price),
+                fmt_qty(*quantity)
             ),
             Event::AgentError { context, error } => format!("Error en {context}: {error}"),
         }

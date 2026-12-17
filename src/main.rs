@@ -24,9 +24,12 @@ use crate::agents::buyer::BuyerAgent;
 use crate::agents::filter::FilterAgent;
 use crate::agents::logger::LoggerAgent;
 use crate::agents::reconcile::{ReconciliationAgent, ReconciliationHandle};
+use crate::agents::risk_monitor::RiskMonitorAgent;
 use crate::agents::scanner::ScannerAgent;
 use crate::agents::sell_monitor::{ManualCloseHandle, SellMonitorAgent};
-use crate::backtest::{print_reports, run_backtest};
+use crate::backtest::{
+    print_portfolio_report, print_reports, run_backtest_with_options, run_portfolio_backtest,
+};
 use crate::config::{
     default_markets_from_rules, execution_path, load_dotenv, load_exchange_markets,
     load_live_credentials, load_paper_settings, load_runtime_config, load_saved_execution,
@@ -150,6 +153,20 @@ async fn run_backtest_cli(args: &[String]) -> Result<()> {
         .transpose()?
         .unwrap_or(0.10)
         .max(0.0);
+    let spread_pct = cli_value(args, "--spread")
+        .map(|value| value.parse::<f64>().context("valor inválido para --spread"))
+        .transpose()?
+        .unwrap_or(0.10)
+        .max(0.0);
+    let holdout_pct = cli_value(args, "--holdout-pct")
+        .map(|value| {
+            value
+                .parse::<f64>()
+                .context("valor inválido para --holdout-pct")
+        })
+        .transpose()?
+        .unwrap_or(30.0)
+        .clamp(0.0, 90.0);
     let symbols: Vec<String> = cli_value(args, "--symbols")
         .map(|raw| {
             raw.split(',')
@@ -170,6 +187,8 @@ async fn run_backtest_cli(args: &[String]) -> Result<()> {
     let client = BitvavoClient::new(cfg.bitvavo_base_url.clone(), metrics)?;
     let market: Arc<dyn MarketData> = Arc::new(client);
     let mut reports = Vec::with_capacity(symbols.len());
+    let mut symbol_candles: Vec<(String, Vec<crate::domain::Candle>)> =
+        Vec::with_capacity(symbols.len());
     for symbol in &symbols {
         let mut candles = market
             .klines(symbol, &interval, limit)
@@ -179,21 +198,41 @@ async fn run_backtest_cli(args: &[String]) -> Result<()> {
         if candles.len() > 1 {
             candles.pop();
         }
-        reports.push(run_backtest(
+        reports.push(run_backtest_with_options(
             symbol,
             &interval,
             &candles,
             &runtime,
             fee_pct,
             slippage_pct,
+            spread_pct,
+            holdout_pct,
             starting_balance,
         ));
+        symbol_candles.push((symbol.clone(), candles));
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
+    let portfolio = run_portfolio_backtest(
+        &symbol_candles,
+        &interval,
+        &runtime,
+        fee_pct,
+        slippage_pct,
+        spread_pct,
+        holdout_pct,
+        starting_balance,
+    );
     if args.iter().any(|arg| arg == "--json") {
-        println!("{}", serde_json::to_string_pretty(&reports)?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "symbols": reports,
+                "portfolio": portfolio,
+            }))?
+        );
     } else {
         print_reports(&reports, &interval, fee_pct, slippage_pct);
+        print_portfolio_report(&portfolio, &interval);
     }
     Ok(())
 }
@@ -658,6 +697,7 @@ async fn run() -> Result<()> {
         let buyer = BuyerAgent::new(
             cfg.clone(),
             broker.clone(),
+            market.clone(),
             store.clone(),
             rules.clone(),
             bus.clone(),
@@ -667,6 +707,22 @@ async fn run() -> Result<()> {
         );
         let shutdown = shutdown_rx.clone();
         tasks.spawn(async move { buyer.run(proposal_rx, shutdown).await });
+    }
+    {
+        // Control de riesgo independiente del dashboard: capital, pausa automática y
+        // límites de cartera. Sigue funcionando aunque el dashboard se sature.
+        let monitor = RiskMonitorAgent::new(
+            cfg.clone(),
+            broker.clone(),
+            market.clone(),
+            rules.clone(),
+            store.clone(),
+            bus.clone(),
+            control.clone(),
+            risk.clone(),
+        );
+        let shutdown = shutdown_rx.clone();
+        tasks.spawn(async move { monitor.run(shutdown).await });
     }
     {
         // Solo en live: compara posiciones locales con saldos y órdenes abiertas de Bitvavo.

@@ -154,8 +154,14 @@ pub fn compare_live_account(
         }
     }
 
+    // Las órdenes stopLoss nativas que el propio bot colocó para una posición local son esperadas.
+    let unexpected_orders: Vec<&OpenOrder> = open_orders
+        .iter()
+        .filter(|order| !is_registered_protection_order(order, positions))
+        .collect();
+
     // Fondos bloqueados que Bitvavo dice tener pero que no aparecen como orden abierta.
-    if open_orders.is_empty() {
+    if unexpected_orders.is_empty() && open_orders.is_empty() {
         for (asset, balance) in &balances_upper {
             if balance.in_order > 0.0 {
                 issues.push(format!(
@@ -167,7 +173,7 @@ pub fn compare_live_account(
         }
     }
 
-    for order in open_orders {
+    for order in unexpected_orders {
         let side = match order.side.as_str() {
             "buy" => "compra",
             "sell" => "venta",
@@ -202,6 +208,14 @@ pub fn compare_live_account(
     }
 
     issues
+}
+
+fn is_registered_protection_order(order: &OpenOrder, positions: &[Position]) -> bool {
+    order.side.eq_ignore_ascii_case("sell")
+        && positions.iter().any(|position| {
+            position.symbol.eq_ignore_ascii_case(&order.symbol)
+                && position.protection_order_id.as_deref() == Some(order.order_id.as_str())
+        })
 }
 
 fn tracked_rule<'a>(rules: &'a ExchangeInfo, asset: &str, cfg: &Config) -> Option<&'a SymbolRules> {
@@ -407,6 +421,8 @@ mod tests {
             entry_slippage_pct: 0.0,
             entry_spread_pct: 0.0,
             entry_reference_price: 0.12,
+            protection_order_id: None,
+            protection_price: None,
         }
     }
 
@@ -470,6 +486,21 @@ mod tests {
             &[ada_position(1000.0)],
             &balances(&[("USDC", 500.0, 0.0), ("ADA", 1000.0, 0.0)]),
             &[],
+            &cfg(),
+            &rules(),
+        );
+        assert!(issues.is_empty(), "issues={issues:?}");
+    }
+
+    #[test]
+    fn registered_native_protection_order_is_not_treated_as_a_discrepancy() {
+        let mut position = ada_position(1000.0);
+        position.protection_order_id = Some("order-open".to_string());
+        position.protection_price = Some(0.118);
+        let issues = compare_live_account(
+            &[position],
+            &balances(&[("USDC", 500.0, 0.0), ("ADA", 800.0, 200.0)]),
+            &[open_order("ADA-USDC", "sell", 200.0)],
             &cfg(),
             &rules(),
         );

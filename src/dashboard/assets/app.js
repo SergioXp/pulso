@@ -37,6 +37,7 @@
     buyer: "Comprador",
     sell_monitor: "Ventas",
     reconcile: "Reconciliación",
+    risk: "Riesgo",
     logger: "Logger",
   };
 
@@ -59,6 +60,13 @@
     eventsAgent: "all",
     eventsRange: "all",
     eventsSearch: "",
+    marketSearch: "",
+    marketQuote: "all",
+    tradesSearch: "",
+    tradesQuote: "all",
+    tradesResult: "all",
+    tradesReason: "all",
+    tradesPeriod: "all",
     expandedMarkets: new Set(),
     expandedTrades: new Set(),
     expandedEvents: new Set(),
@@ -68,14 +76,15 @@
     chartCacheKey: "",
     eventsCacheKey: "",
     apiCacheKey: "",
-    configDraft: null,
     configDirty: false,
+    configDirtyCount: 0,
     configSaving: false,
     configError: "",
     liveDirty: false,
     liveSaving: false,
     liveError: "",
     pauseBusy: false,
+    emergencyBusy: false,
     closingPositions: new Set(),
     positionHistory: new Map(),
     positionHistoryLoading: new Set(),
@@ -110,6 +119,10 @@
     learningStopping: false,
     learningActionError: "",
     configTab: "strategy",
+    helpSearch: "",
+    helpHitIndex: 0,
+    helpAutoOpen: [],
+    helpConfigKey: "",
     paper: null,
     paperError: "",
     paperBusy: false,
@@ -295,8 +308,61 @@
     if (!isNum(v)) return "—";
     return `${v > 0 ? "+" : v < 0 ? "−" : ""}${nf(digits, digits).format(Math.abs(v))} ${quote || quoteAsset()}`;
   }
+  function symbolQuote(symbol) {
+    const parts = String(symbol || "").split("-");
+    return parts.length > 1 ? parts[parts.length - 1] : "";
+  }
   function tradeQuote(t) {
-    return t.quote_asset || (String(t.symbol || "").split("-")[1]) || quoteAsset();
+    return String(t.quote_asset || symbolQuote(t.symbol) || quoteAsset()).toUpperCase();
+  }
+  function marketQuote(row) {
+    return String(row.quote_asset || symbolQuote(row.symbol) || quoteAsset()).toUpperCase();
+  }
+  function markFilterChips(wrapperId, attr, selected) {
+    const wrap = $(`#${wrapperId}`);
+    if (!wrap) return;
+    $$(`[data-${attr}]`, wrap).forEach((btn) => {
+      const on = btn.getAttribute(`data-${attr}`) === selected;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+  }
+  function syncQuoteFilter(wrapperId, attr, quotes, selected) {
+    const wrap = $(`#${wrapperId}`);
+    if (!wrap) return selected;
+    const value = selected !== "all" && !quotes.includes(selected) ? "all" : selected;
+    const key = quotes.join("|");
+    if (wrap.dataset.quotesKey !== key) {
+      wrap.dataset.quotesKey = key;
+      wrap.innerHTML = [
+        `<button type="button" class="filter-chip" data-${attr}="all" aria-pressed="false">Todas</button>`,
+        ...quotes.map((q) => `<button type="button" class="filter-chip" data-${attr}="${esc(q)}" aria-pressed="false">${esc(q)}</button>`),
+      ].join("");
+    }
+    markFilterChips(wrapperId, attr, value);
+    return value;
+  }
+  function normSearch(value) {
+    return String(value ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  }
+  function orderedQuotes(available) {
+    const set = new Set((available || []).map((q) => String(q || "").toUpperCase()).filter(Boolean));
+    const out = [];
+    const push = (q) => {
+      const upper = String(q || "").toUpperCase();
+      if (set.has(upper) && !out.includes(upper)) out.push(upper);
+    };
+    const config = state.data && state.data.config;
+    if (config && Array.isArray(config.quote_assets)) config.quote_assets.forEach(push);
+    push(config && config.quote_asset);
+    push(state.data && state.data.wallet && state.data.wallet.quote_asset);
+    [...set].sort().forEach(push);
+    return out;
+  }
+  function tradeReasonKey(t) {
+    const reason = String(t.exit_reason || "");
+    if (reason === "stop_loss" && Number(t.net_pnl_quote) > 0) return "trailing_stop";
+    return reason;
   }
 
   // ---------- Tema ----------
@@ -450,6 +516,16 @@
       pauseBtn.setAttribute("aria-label", pauseTitle);
       pauseBtn.setAttribute("aria-pressed", paused ? "true" : "false");
     }
+    const emergencyBtn = $("#emergency-btn");
+    if (emergencyBtn) {
+      const busy = state.emergencyBusy;
+      emergencyBtn.disabled = offline || !data.bot.running || busy;
+      const label = $("#emergency-btn-text");
+      if (label) label.textContent = busy ? "Activando…" : "Emergencia";
+      const title = "Botón de emergencia: pausa persistente y cierre de todas las posiciones abiertas";
+      emergencyBtn.title = title;
+      emergencyBtn.setAttribute("aria-label", title);
+    }
 
     $("#exchange-chip").textContent = data.bot.exchange || "Bitvavo";
     const activeQuotes = (data.config && data.config.quote_assets) || data.bot.quote_assets || [data.bot.quote_asset || quoteAsset()];
@@ -585,6 +661,33 @@
     const posTag = perf.open_positions > 0
       ? `<span class="tag accent">${perf.open_positions} ${perf.open_positions === 1 ? "posición abierta" : "posiciones abiertas"}</span>`
       : '<span class="tag neutral">Sin posiciones abiertas</span>';
+    const maxExposurePct = Number(data.config && data.config.max_portfolio_exposure_pct) || 0;
+    const cashValue = Math.max(0, Number(perf.cash) || 0);
+    const positionsValue = Math.max(0, Number(perf.positions_value) || 0);
+    const allocTotal = cashValue + positionsValue;
+    const cashPct = allocTotal > 0 ? Math.min(100, (cashValue / allocTotal) * 100) : 0;
+    const posPct = allocTotal > 0 ? Math.min(100, (positionsValue / allocTotal) * 100) : 0;
+    // Las posiciones van a la izquierda de la barra: el límite se mide desde ese borde.
+    const exposureLimitHtml = maxExposurePct > 0 && maxExposurePct < 100
+      ? `<span class="alloc-limit" style="left:${maxExposurePct.toFixed(2)}%" title="Límite de exposición ${esc(fmtPct(maxExposurePct, 2, false))}"></span>`
+      : "";
+    const limitLabel = maxExposurePct > 0 ? `; límite de exposición ${fmtPct(maxExposurePct, 2, false)}` : "";
+    const allocationHtml = `
+      <div class="hero-alloc">
+        <div class="alloc-head">
+          <span class="alloc-title">Distribución de cartera</span>
+          <span>${maxExposurePct > 0 ? `Límite de exposición ${esc(fmtPct(maxExposurePct, 2, false))}` : "Sin límite de exposición"}</span>
+        </div>
+        <div class="alloc-bar" role="img" aria-label="Distribución de cartera: posiciones ${fmtNum(posPct, 1, 1)} % y efectivo ${fmtNum(cashPct, 1, 1)} %${limitLabel}">
+          <span class="alloc-pos" style="width:${posPct.toFixed(2)}%"></span>
+          <span class="alloc-cash" style="width:${cashPct.toFixed(2)}%"></span>
+          ${exposureLimitHtml}
+        </div>
+        <div class="alloc-legend">
+          <span><i class="alloc-dot pos"></i>En posiciones <strong>${fmtNum(posPct, 1, 1)} %</strong> · ${fmtMoney(positionsValue)}</span>
+          <span><i class="alloc-dot cash"></i>Efectivo <strong>${fmtNum(cashPct, 1, 1)} %</strong> · ${fmtMoney(cashValue)}</span>
+        </div>
+      </div>`;
     hero.innerHTML = `
       <div class="hero-top">
         <div class="hero-label">${ICONS.wallet} Capital total <span class="dot-sep"></span> ${esc(quote)}</div>
@@ -600,6 +703,7 @@
         <div class="hero-metric"><span>En posiciones</span><strong>${fmtMoney(perf.positions_value)}</strong></div>
         <div class="hero-metric"><span>PnL de hoy</span><strong class="${pnlClass(perf.today_pnl_net)}">${fmtPnlSigned(perf.today_pnl_net)}</strong></div>
       </div>
+      ${allocationHtml}
       <div class="hero-foot">
         <span>Capital inicial ${fmtMoney(perf.starting_balance)}</span>
         <span>${bot.started_at ? `Sesión iniciada ${esc(fmtDateTime(bot.started_at))}` : "Esperando inicio del bot"}</span>
@@ -618,10 +722,13 @@
         : `<div class="session-row"><span class="label">Reconciliación live</span><span class="value good">Correcta${rec.checked_at ? ` · ${esc(relativeTime(rec.checked_at))}` : ""}</span></div>`
       : "";
     const risk = data.risk || {};
+    const emergencyPause = risk.auto_pause_kind === "emergency";
     const riskRow = risk.auto_pause_reason
-      ? `<div class="session-row"><span class="label">Riesgo</span><span class="value bad" title="${esc(risk.auto_pause_reason)}">Pausa automática activa<br><small class="muted">${esc(shortText(risk.auto_pause_reason, 46))}</small></span></div>`
+      ? `<div class="session-row"><span class="label">Riesgo</span><span class="value bad" title="${esc(risk.auto_pause_reason)}">${emergencyPause ? "Pausa de emergencia activa" : "Pausa automática activa"}<br><small class="muted">${esc(shortText(risk.auto_pause_reason, 46))}</small></span></div>`
       : "";
-    const protectionRow = `<div class="session-row"><span class="label">Protección</span><span class="value">Stops del bot (no nativos)<br><small class="muted">Si el bot o internet se caen, no hay stop en Bitvavo.</small></span></div>`;
+    const protectionRow = isLive
+      ? `<div class="session-row"><span class="label">Protección</span><span class="value">Stops del bot + stopLoss nativo en Bitvavo<br><small class="muted">Si el bot se cae, la orden stopLoss sigue protegiendo la posición.</small></span></div>`
+      : `<div class="session-row"><span class="label">Protección</span><span class="value">Stops del bot (no nativos)<br><small class="muted">Si el bot o internet se caen, no hay stop en Bitvavo.</small></span></div>`;
     $("#session-card").innerHTML = `
       <div class="session-head">
         <div>
@@ -723,6 +830,7 @@
     $("#overview-positions").innerHTML = data.positions.length
       ? data.positions.map((p) => positionCard(p)).join("")
       : emptyState("Sin posiciones abiertas", "El bot está vigilando el mercado. Cuando el analizador y el filtro encuentren una oportunidad válida, la compra aparecerá aquí con su stop, objetivo y coste real.", "activity");
+    bindDataCharts($("#overview-positions"));
     ensurePositionHistories(data.positions);
   }
 
@@ -735,6 +843,253 @@
   function cssVar(name, fallback) {
     const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
     return v || fallback;
+  }
+
+  function niceAxisStep(span, targetTicks = 4) {
+    const raw = Math.max(span, 1e-12) / Math.max(1, targetTicks);
+    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    const norm = raw / mag;
+    const step = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
+    return step * mag;
+  }
+
+  function chartValueDomain(values, opts = {}) {
+    const includeZero = opts.includeZero !== false;
+    const padRatio = opts.padRatio ?? 0.14;
+    const finite = values.filter((value) => Number.isFinite(value));
+    if (!finite.length) return { min: includeZero ? -1 : 0, max: 1 };
+    if (includeZero) {
+      let min = Math.min(0, ...finite);
+      let max = Math.max(0, ...finite);
+      let span = max - min;
+      if (span < (opts.minSpan ?? 1e-6)) {
+        min = Math.min(min, 0) - 0.5;
+        max = Math.max(max, 0) + 0.5;
+        span = max - min;
+      }
+      const pad = span * padRatio;
+      min -= min < 0 ? pad : span * 0.05;
+      max += max > 0 ? pad : span * 0.05;
+      return { min, max };
+    }
+    let min = Math.min(...finite);
+    let max = Math.max(...finite);
+    if (max - min < (opts.minSpan ?? 1e-12)) {
+      const bump = Math.max(Math.abs(max) * 0.002, opts.minSpan ?? 1e-12);
+      min -= bump;
+      max += bump;
+    }
+    const pad = (max - min) * padRatio;
+    return { min: min - pad, max: max + pad };
+  }
+
+  function chartTicks(min, max, targetTicks = 4) {
+    const step = niceAxisStep(max - min, targetTicks);
+    const ticks = [];
+    const start = Math.ceil(min / step - 1e-9) * step;
+    for (let i = 0; i < 24; i++) {
+      const value = start + i * step;
+      if (value > max + step * 1e-7) break;
+      ticks.push(Math.abs(value) < step * 1e-9 ? 0 : value);
+    }
+    return { ticks, step };
+  }
+
+  function chartAxisNumber(value, step, suffix = "") {
+    const digits = step >= 1 ? (Number.isInteger(step) ? 0 : 1) : Math.min(4, Math.max(1, Math.ceil(-Math.log10(step))));
+    return `${fmtNum(value, digits, digits)}${suffix}`;
+  }
+
+  function chartTimeLabel(ms, spanMs) {
+    const d = new Date(ms);
+    if (spanMs <= 36 * 3600e3) {
+      return new Intl.DateTimeFormat("es-ES", { hour: "2-digit", minute: "2-digit" }).format(d);
+    }
+    if (spanMs <= 3 * 86400e3) {
+      return new Intl.DateTimeFormat("es-ES", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }).format(d);
+    }
+    if (spanMs > 180 * 86400e3) {
+      return new Intl.DateTimeFormat("es-ES", { month: "short", year: "2-digit" }).format(d);
+    }
+    return new Intl.DateTimeFormat("es-ES", { day: "2-digit", month: "short" }).format(d);
+  }
+
+  function attachSvgInspector({ container, svg, tooltip, points, width, height, renderTooltip, onFocusPoint, ariaLabel }) {
+    if (!container || !svg || !tooltip || !points.length) return;
+    let activeIndex = -1;
+    const hide = () => {
+      activeIndex = -1;
+      tooltip.classList.remove("visible");
+      if (onFocusPoint) onFocusPoint(null, -1);
+    };
+    const show = (index) => {
+      index = Math.max(0, Math.min(points.length - 1, index));
+      activeIndex = index;
+      const point = points[index];
+      tooltip.innerHTML = renderTooltip(point, index);
+      tooltip.classList.add("visible");
+      if (onFocusPoint) onFocusPoint(point, index);
+      const containerRect = container.getBoundingClientRect();
+      const svgRect = svg.getBoundingClientRect();
+      if (!containerRect.width || !svgRect.width) return;
+      const scaleX = svgRect.width / width;
+      const scaleY = svgRect.height / height;
+      const px = svgRect.left - containerRect.left + point.sx * scaleX;
+      const py = svgRect.top - containerRect.top + point.sy * scaleY;
+      const tipW = tooltip.offsetWidth || 190;
+      const tipH = tooltip.offsetHeight || 90;
+      const edge = 10;
+      const minLeft = tipW / 2 + edge;
+      const maxLeft = Math.max(minLeft, containerRect.width - tipW / 2 - edge);
+      const left = Math.min(Math.max(px, minLeft), maxLeft);
+      const below = py - tipH - 14 < edge;
+      const top = below ? py + 14 : py - tipH - 14;
+      tooltip.style.left = `${left}px`;
+      tooltip.style.top = `${Math.max(4, top)}px`;
+      tooltip.classList.toggle("below", below);
+    };
+    const nearest = (clientX) => {
+      const rect = svg.getBoundingClientRect();
+      if (!rect.width) return -1;
+      const vx = ((clientX - rect.left) / rect.width) * width;
+      let best = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < points.length; i++) {
+        const dist = Math.abs(points[i].sx - vx);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = i;
+        }
+      }
+      return best;
+    };
+    svg.classList.add("chart-svg");
+    if (!svg.hasAttribute("tabindex")) svg.setAttribute("tabindex", "0");
+    if (ariaLabel) svg.setAttribute("aria-label", ariaLabel);
+    svg.addEventListener("pointermove", (event) => {
+      const index = nearest(event.clientX);
+      if (index >= 0 && index !== activeIndex) show(index);
+    });
+    svg.addEventListener("pointerdown", (event) => {
+      const index = nearest(event.clientX);
+      if (index >= 0) show(index);
+    });
+    svg.addEventListener("pointerleave", () => {
+      if (document.activeElement !== svg) hide();
+    });
+    svg.addEventListener("focus", () => {
+      if (activeIndex < 0) show(points.length - 1);
+    });
+    svg.addEventListener("blur", hide);
+    svg.addEventListener("keydown", (event) => {
+      let index = activeIndex < 0 ? points.length - 1 : activeIndex;
+      if (event.key === "ArrowLeft") index -= 1;
+      else if (event.key === "ArrowRight") index += 1;
+      else if (event.key === "Home") index = 0;
+      else if (event.key === "End") index = points.length - 1;
+      else if (event.key === "Escape") {
+        hide();
+        svg.blur();
+        return;
+      } else return;
+      event.preventDefault();
+      show(index);
+    });
+  }
+
+  function bindDataCharts(scope = document) {
+    const root = scope && scope.querySelectorAll ? scope : document;
+    root.querySelectorAll("svg.chart-svg[data-chart-kind][data-chart]").forEach((svg) => {
+      if (svg.dataset.chartBound === "1") return;
+      const container = svg.closest(".chart-wrap, .pos-chart, .learning-curve-wrap") || svg.parentElement;
+      const tooltip = container ? container.querySelector(".chart-tooltip") : null;
+      if (!tooltip) return;
+      let data;
+      try {
+        data = JSON.parse(svg.dataset.chart);
+      } catch (_) {
+        return;
+      }
+      svg.dataset.chartBound = "1";
+      if (data.kind === "position") {
+        attachSvgInspector({
+          container,
+          svg,
+          tooltip,
+          points: data.stops || [],
+          width: data.width,
+          height: data.height,
+          ariaLabel: svg.getAttribute("aria-label") || undefined,
+          renderTooltip: (pt) => {
+            const change = data.entry > 0 ? ((pt.p - data.entry) / data.entry) * 100 : NaN;
+            return `
+              <div class="tt-time">${esc(data.symbol)} · ${esc(fmtDateTime(pt.ts))}</div>
+              <div class="tt-row"><span>Precio</span><strong>${esc(fmtPrice(pt.p))} ${esc(data.quote)}</strong></div>
+              <div class="tt-row"><span>Desde entrada</span><strong class="${pnlClass(change)}">${esc(fmtPct(change, 2, true))}</strong></div>
+              <div class="tt-row"><span>Entrada</span><strong>${esc(fmtPrice(data.entry))}</strong></div>`;
+          },
+          onFocusPoint: (pt) => {
+            const line = svg.querySelector(".chart-crosshair");
+            const dot = svg.querySelector(".chart-focus-dot");
+            if (!line || !dot) return;
+            if (!pt) {
+              line.setAttribute("visibility", "hidden");
+              dot.setAttribute("visibility", "hidden");
+              return;
+            }
+            line.setAttribute("x1", pt.sx.toFixed(2));
+            line.setAttribute("x2", pt.sx.toFixed(2));
+            line.setAttribute("y1", String(data.plotTop));
+            line.setAttribute("y2", String(data.plotBottom));
+            line.setAttribute("visibility", "visible");
+            dot.setAttribute("cx", pt.sx.toFixed(2));
+            dot.setAttribute("cy", pt.sy.toFixed(2));
+            dot.setAttribute("visibility", "visible");
+          },
+        });
+      } else if (data.kind === "learning") {
+        attachSvgInspector({
+          container,
+          svg,
+          tooltip,
+          points: data.stops || [],
+          width: data.width,
+          height: data.height,
+          ariaLabel: svg.getAttribute("aria-label") || undefined,
+          renderTooltip: (stop) => {
+            const rows = (stop.values || []).map((val) =>
+              `<div class="tt-row"><span><i class="tt-swatch ${esc(val.cls)}"></i>${esc(val.label)}</span><strong class="${pnlClass(val.value)}">${esc(fmtPct(val.value, 2, true))}</strong></div>`
+            ).join("");
+            return `<div class="tt-time">${esc(stop.label)}</div>${rows}`;
+          },
+          onFocusPoint: (stop) => {
+            const line = svg.querySelector(".chart-crosshair");
+            const dots = Array.from(svg.querySelectorAll(".learning-focus-dot"));
+            if (!line) return;
+            if (!stop) {
+              line.setAttribute("visibility", "hidden");
+              dots.forEach((dot) => dot.setAttribute("visibility", "hidden"));
+              return;
+            }
+            line.setAttribute("x1", stop.sx.toFixed(2));
+            line.setAttribute("x2", stop.sx.toFixed(2));
+            line.setAttribute("y1", String(data.plotTop));
+            line.setAttribute("y2", String(data.plotBottom));
+            line.setAttribute("visibility", "visible");
+            dots.forEach((dot, index) => {
+              const val = stop.values && stop.values[index];
+              if (!val) {
+                dot.setAttribute("visibility", "hidden");
+                return;
+              }
+              dot.setAttribute("cx", val.sx.toFixed(2));
+              dot.setAttribute("cy", val.sy.toFixed(2));
+              dot.setAttribute("visibility", "visible");
+            });
+          },
+        });
+      }
+    });
   }
 
   function renderEquityChart(data) {
@@ -756,7 +1111,10 @@
       meta.textContent = "";
       return;
     }
-    let series = points.map((p) => ({ ...p, t: new Date(p.ts).getTime(), e: Number(p.equity) })).filter((p) => Number.isFinite(p.t) && Number.isFinite(p.e));
+    let series = points
+      .map((p) => ({ ...p, t: new Date(p.ts).getTime(), e: Number(p.equity) }))
+      .filter((p) => Number.isFinite(p.t) && Number.isFinite(p.e))
+      .sort((a, b) => a.t - b.t);
     if (!series.length) {
       wrap.innerHTML = `<div class="chart-empty"><strong>Sin datos válidos</strong></div>`;
       return;
@@ -765,108 +1123,106 @@
     if (series.length === 1) {
       series = [{ ...series[0], t: series[0].t - 60_000 }, series[0]];
     }
-    const W = 860, H = 292;
-    const pad = { l: 60, r: 18, t: 20, b: 34 };
+    const base = series[0].e;
+    series = series.map((p) => ({ ...p, ret: base > 0 ? ((p.e - base) / base) * 100 : 0 }));
+    const W = 860, H = 300;
+    const pad = { l: 62, r: 18, t: 28, b: 38 };
     const plotW = W - pad.l - pad.r;
     const plotH = H - pad.t - pad.b;
     const minT = series[0].t, maxT = series[series.length - 1].t;
     const spanT = Math.max(1, maxT - minT);
-    let minE = Math.min(...series.map((p) => p.e));
-    let maxE = Math.max(...series.map((p) => p.e));
-    let margin = (maxE - minE) * 0.14;
-    const floor = Math.max(0.25, Math.abs(minE) * 0.0006);
-    if (margin < floor) margin = floor;
-    minE -= margin;
-    maxE += margin;
+    const domain = chartValueDomain(series.map((p) => p.ret), { includeZero: true, padRatio: 0.16, minSpan: 0.5 });
+    const minV = domain.min;
+    const maxV = domain.max;
     const x = (t) => pad.l + ((t - minT) / spanT) * plotW;
-    const y = (e) => pad.t + (1 - (e - minE) / (maxE - minE)) * plotH;
-
-    const muted = cssVar("--muted", "#8e9eb8");
-    const faint = cssVar("--faint", "#64748b");
-    const border = cssVar("--border", "rgba(148,163,184,.14)");
+    const y = (value) => pad.t + (1 - (value - minV) / (maxV - minV)) * plotH;
+    const y0 = y(0);
     const accent = cssVar("--accent", "#8b7cff");
-    const accent2 = cssVar("--accent-2", "#3ae0b5");
     const surface = cssVar("--surface-solid", "#111827");
-    const text = cssVar("--text", "#eef2fb");
-
-    const linePath = series.map((p, i) => `${i === 0 ? "M" : "L"}${x(p.t).toFixed(2)},${y(p.e).toFixed(2)}`).join(" ");
-    const baseline = pad.t + plotH;
-    const areaPath = `${linePath} L${x(series[series.length - 1].t).toFixed(2)},${baseline} L${x(series[0].t).toFixed(2)},${baseline} Z`;
-
-    const gridLines = [];
-    const yTicks = 4;
-    for (let i = 0; i <= yTicks; i++) {
-      const val = maxE - (i / yTicks) * (maxE - minE);
-      const yy = pad.t + (i / yTicks) * plotH;
-      const decimals = (maxE - minE) >= 20 ? 0 : 2;
-      gridLines.push(`<line x1="${pad.l}" x2="${W - pad.r}" y1="${yy.toFixed(1)}" y2="${yy.toFixed(1)}" stroke="${border}" stroke-width="1" stroke-dasharray="${i === yTicks ? "0" : "3 5"}"/>`);
-      gridLines.push(`<text x="${pad.l - 10}" y="${(yy + 4).toFixed(1)}" text-anchor="end" fill="${faint}" font-size="10.5" font-family="Inter, system-ui, sans-serif" style="font-variant-numeric: tabular-nums">${esc(fmtNum(val, decimals, decimals))}</text>`);
+    const linePath = series.map((p, i) => `${i === 0 ? "M" : "L"}${x(p.t).toFixed(2)},${y(p.ret).toFixed(2)}`).join(" ");
+    const areaPath = `${linePath} L${x(series[series.length - 1].t).toFixed(2)},${y0.toFixed(2)} L${x(series[0].t).toFixed(2)},${y0.toFixed(2)} Z`;
+    const { ticks, step } = chartTicks(minV, maxV, 4);
+    const grid = [];
+    for (const tick of ticks) {
+      const yy = y(tick).toFixed(1);
+      grid.push(`<line class="chart-grid-line" x1="${pad.l}" x2="${W - pad.r}" y1="${yy}" y2="${yy}"/>`);
+      grid.push(`<text class="chart-axis-label" x="${pad.l - 10}" y="${(Number(yy) + 4).toFixed(1)}" text-anchor="end">${esc(chartAxisNumber(tick, step, " %"))}</text>`);
     }
+    grid.push(`<line class="chart-zero-line" x1="${pad.l}" x2="${W - pad.r}" y1="${y0.toFixed(1)}" y2="${y0.toFixed(1)}"/>`);
     const xTicks = 4;
-    const useTime = spanT <= 36 * 3600 * 1000;
     for (let i = 0; i <= xTicks; i++) {
       const t = minT + (i / xTicks) * spanT;
       const xx = pad.l + (i / xTicks) * plotW;
-      const d = new Date(t);
-      const label = useTime
-        ? new Intl.DateTimeFormat("es-ES", { hour: "2-digit", minute: "2-digit" }).format(d)
-        : new Intl.DateTimeFormat("es-ES", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }).format(d);
       const anchor = i === 0 ? "start" : i === xTicks ? "end" : "middle";
-      gridLines.push(`<text x="${xx.toFixed(1)}" y="${H - 9}" text-anchor="${anchor}" fill="${faint}" font-size="10.5" font-family="Inter, system-ui, sans-serif">${esc(label)}</text>`);
+      grid.push(`<text class="chart-axis-label" x="${xx.toFixed(1)}" y="${H - 12}" text-anchor="${anchor}">${esc(chartTimeLabel(t, spanT))}</text>`);
     }
-
     const last = series[series.length - 1];
-    const lastX = x(last.t), lastY = y(last.e);
+    const first = series[0];
+    const lastX = x(last.t);
+    const lastY = y(last.ret);
     const gradId = `eqGrad-${Date.now()}`;
+    const endLabelNearRight = lastX > W - pad.r - 92;
+    const endLabelX = endLabelNearRight ? W - pad.r : lastX + 8;
+    const endLabelY = Math.min(Math.max(lastY - 10, pad.t + 12), pad.t + plotH - 6);
+    const inspection = series.map((p) => ({ ...p, sx: x(p.t), sy: y(p.ret) }));
     wrap.innerHTML = `
       <div class="chart-tooltip" id="chart-tooltip"></div>
-      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Curva de capital de la sesión">
+      <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Curva de capital en porcentaje desde el inicio del tramo: ${esc(fmtPct(last.ret, 2, true))} al final">
+        <title>Rentabilidad acumulada del tramo</title>
+        <desc>Desde ${esc(fmtDateTime(first.ts))} hasta ${esc(fmtDateTime(last.ts))}. Capital base ${esc(fmtMoney(base))}. Último valor ${esc(fmtPct(last.ret, 2, true))}. Usa las flechas izquierda y derecha para recorrer los puntos.</desc>
         <defs>
           <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="${accent}" stop-opacity="0.34"/>
-            <stop offset="70%" stop-color="${accent}" stop-opacity="0.07"/>
-            <stop offset="100%" stop-color="${accent}" stop-opacity="0"/>
+            <stop offset="0%" stop-color="${accent}" stop-opacity="0.24"/>
+            <stop offset="100%" stop-color="${accent}" stop-opacity="0.02"/>
           </linearGradient>
         </defs>
-        ${gridLines.join("")}
-        <path d="${areaPath}" fill="url(#${gradId})"/>
-        <path d="${linePath}" fill="none" stroke="${accent}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
-        <circle cx="${lastX.toFixed(2)}" cy="${lastY.toFixed(2)}" r="9" fill="${accent}" opacity="0.16"/>
-        <circle cx="${lastX.toFixed(2)}" cy="${lastY.toFixed(2)}" r="4.2" fill="${accent}" stroke="${surface}" stroke-width="2"/>
-        <rect x="${pad.l}" y="${pad.t}" width="${plotW}" height="${plotH}" fill="transparent" data-hover-zone="true"/>
+        <text class="chart-axis-title" x="${pad.l}" y="14">Rentabilidad del tramo (%)</text>
+        ${grid.join("")}
+        <path d="${areaPath}" fill="url(#${gradId})" pointer-events="none"/>
+        <path class="chart-main-line" d="${linePath}" fill="none" stroke="${accent}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" pointer-events="none"/>
+        <line class="chart-crosshair" visibility="hidden" x1="${pad.l}" x2="${pad.l}" y1="${pad.t}" y2="${pad.t + plotH}"/>
+        <circle class="chart-focus-dot accent" cx="${lastX.toFixed(2)}" cy="${lastY.toFixed(2)}" r="4.5" visibility="hidden" pointer-events="none"/>
+        <circle cx="${lastX.toFixed(2)}" cy="${lastY.toFixed(2)}" r="4.5" fill="${accent}" stroke="${surface}" stroke-width="2" pointer-events="none"/>
+        <text class="chart-end-label" x="${endLabelX.toFixed(1)}" y="${endLabelY.toFixed(1)}" text-anchor="${endLabelNearRight ? "end" : "start"}">${esc(fmtPct(last.ret, 2, true))}</text>
+        <rect x="${pad.l}" y="${pad.t}" width="${plotW}" height="${plotH}" fill="transparent"/>
       </svg>`;
 
-    meta.textContent = `${actualPoints} punto${actualPoints === 1 ? "" : "s"} · último ${fmtDateTime(last.ts)}`;
+    meta.textContent = `${actualPoints} punto${actualPoints === 1 ? "" : "s"} · base ${fmtMoney(base)} · último ${fmtPct(last.ret, 2, true)} · ${fmtDateTime(last.ts)}`;
     const svg = wrap.querySelector("svg");
     const tooltip = $("#chart-tooltip", wrap);
-    if (!svg || !tooltip) return;
-    svg.addEventListener("mousemove", (event) => {
-      const rect = svg.getBoundingClientRect();
-      if (!rect.width) return;
-      const vx = ((event.clientX - rect.left) / rect.width) * W;
-      let best = 0, bestDist = Infinity;
-      series.forEach((p, i) => {
-        const dist = Math.abs(x(p.t) - vx);
-        if (dist < bestDist) { bestDist = dist; best = i; }
-      });
-      const p = series[best];
-      const px = (x(p.t) / W) * rect.width;
-      const py = (y(p.e) / H) * rect.height;
-      const left = Math.min(Math.max(px, 104), Math.max(104, rect.width - 104));
-      tooltip.style.left = `${left}px`;
-      tooltip.style.top = `${py}px`;
-      const above = py > rect.height * 0.58;
-      tooltip.style.transform = above ? "translate(-50%, calc(-100% - 14px))" : "translate(-50%, 14px)";
-      tooltip.innerHTML = `
+    attachSvgInspector({
+      container: wrap,
+      svg,
+      tooltip,
+      points: inspection,
+      width: W,
+      height: H,
+      ariaLabel: `Curva de capital en porcentaje desde el inicio del tramo: ${fmtPct(last.ret, 2, true)} al final`,
+      renderTooltip: (p) => `
         <div class="tt-time">${esc(fmtDateTime(p.ts))}</div>
-        <div class="tt-row"><span>Capital</span><strong>${esc(fmtMoney(p.equity))}</strong></div>
+        <div class="tt-row"><span>Rentabilidad del tramo</span><strong class="${pnlClass(p.ret)}">${esc(fmtPct(p.ret, 2, true))}</strong></div>
+        <div class="tt-row"><span>Capital total</span><strong>${esc(fmtMoney(p.equity))}</strong></div>
         <div class="tt-row"><span>Efectivo</span><strong>${esc(fmtMoney(p.cash))}</strong></div>
         <div class="tt-row"><span>En posiciones</span><strong>${esc(fmtMoney(p.positions_value))}</strong></div>
         <div class="tt-row"><span>Realizado</span><strong>${esc(fmtPnlSigned(p.realized_pnl_net))}</strong></div>
-        <div class="tt-row"><span>Abiertas</span><strong>${esc(String(p.open_positions))}</strong></div>`;
-      tooltip.classList.add("visible");
+        <div class="tt-row"><span>Abiertas</span><strong>${esc(String(p.open_positions ?? "—"))}</strong></div>`,
+      onFocusPoint: (pt) => {
+        const line = svg.querySelector(".chart-crosshair");
+        const dot = svg.querySelector(".chart-focus-dot");
+        if (!line || !dot) return;
+        if (!pt) {
+          line.setAttribute("visibility", "hidden");
+          dot.setAttribute("visibility", "hidden");
+          return;
+        }
+        line.setAttribute("x1", pt.sx.toFixed(2));
+        line.setAttribute("x2", pt.sx.toFixed(2));
+        line.setAttribute("visibility", "visible");
+        dot.setAttribute("cx", pt.sx.toFixed(2));
+        dot.setAttribute("cy", pt.sy.toFixed(2));
+        dot.setAttribute("visibility", "visible");
+      },
     });
-    svg.addEventListener("mouseleave", () => tooltip.classList.remove("visible"));
   }
 
   // ---------- Posiciones ----------
@@ -965,13 +1321,6 @@
   }
 
   // ---------- Gráfico de evolución por posición ----------
-  function positionChartTimeLabel(ms, spanMs) {
-    const opts = spanMs <= 36 * 3600 * 1000
-      ? { hour: "2-digit", minute: "2-digit" }
-      : { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" };
-    return new Intl.DateTimeFormat("es-ES", opts).format(new Date(ms));
-  }
-
   function positionChartHtml(p) {
     const entry = Number(p.entry_price);
     const mark = Number(p.mark_price);
@@ -1008,49 +1357,76 @@
       const step = (renderSeries.length - 1) / (MAX_POINTS - 1);
       renderSeries = Array.from({ length: MAX_POINTS }, (_, i) => renderSeries[Math.round(i * step)]);
     }
-    const W = 360, H = 128;
-    const pad = { l: 8, r: 8, t: 14, b: 22 };
+    const W = 380, H = 158;
+    const pad = { l: 84, r: 12, t: 20, b: 26 };
     const plotW = W - pad.l - pad.r;
     const plotH = H - pad.t - pad.b;
     const minT = openedMs;
     const maxT = Math.max(now, openedMs + 60000, series[series.length - 1].t);
     const prices = renderSeries.map((point) => point.p);
-    let minP = Math.min(entry, ...prices);
-    let maxP = Math.max(entry, ...prices);
-    const priceSpan = maxP - minP;
-    const margin = priceSpan > 0 ? priceSpan * 0.12 : Math.max(entry * 0.002, 1e-12);
-    minP -= margin;
-    maxP += margin;
+    const domain = chartValueDomain([entry, ...prices], {
+      includeZero: false,
+      padRatio: 0.15,
+      minSpan: Math.max(entry * 1e-9, 1e-12),
+    });
+    const minP = domain.min;
+    const maxP = domain.max;
     const x = (t) => pad.l + ((t - minT) / Math.max(1, maxT - minT)) * plotW;
     const y = (price) => pad.t + (1 - (price - minP) / (maxP - minP)) * plotH;
-
     const linePath = renderSeries.map((point, i) => `${i === 0 ? "M" : "L"}${x(point.t).toFixed(2)},${y(point.p).toFixed(2)}`).join(" ");
-    const baseline = pad.t + plotH;
-    const areaPath = `${linePath} L${x(renderSeries[renderSeries.length - 1].t).toFixed(2)},${baseline} L${x(renderSeries[0].t).toFixed(2)},${baseline} Z`;
     const last = series[series.length - 1];
     const lastX = x(last.t), lastY = y(last.p);
     const tone = last.p >= entry ? "up" : "down";
     const entryY = y(entry);
-    const entryLabelY = entryY < pad.t + 13 ? entryY + 12 : entryY - 4;
-    const grid = [pad.t, pad.t + plotH / 2, baseline]
-      .map((yy) => `<line class="pos-chart-grid" x1="${pad.l}" x2="${W - pad.r}" y1="${yy.toFixed(1)}" y2="${yy.toFixed(1)}"/>`)
-      .join("");
+    const entryLabelY = entryY < pad.t + 14 ? entryY + 12 : entryY - 5;
+    const { ticks } = chartTicks(minP, maxP, 3);
+    const axisDecimals = Math.max(2, ...ticks.map((tick) => (fmtPrice(tick).split(",")[1] || "").length));
+    const grid = [];
+    for (const tick of ticks) {
+      const yy = y(tick);
+      grid.push(`<line class="pos-chart-grid" x1="${pad.l}" x2="${W - pad.r}" y1="${yy.toFixed(1)}" y2="${yy.toFixed(1)}"/>`);
+      grid.push(`<text class="pos-chart-axis" x="${pad.l - 6}" y="${(yy + 3).toFixed(1)}" text-anchor="end">${esc(fmtNum(tick, axisDecimals, axisDecimals))}</text>`);
+    }
     const spanMs = Math.max(1, maxT - minT);
-    const startLabel = positionChartTimeLabel(minT, spanMs);
-    const endLabel = positionChartTimeLabel(maxT, spanMs);
-    const svg = `
-      <svg class="pos-chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Evolución de ${esc(p.symbol)} desde la compra">
-        <title>${esc(p.symbol)}: entrada ${esc(fmtPrice(entry))}, ahora ${isNum(mark) ? esc(fmtPrice(mark)) : "—"}</title>
-        ${grid}
-        <path class="pos-chart-area ${tone}" d="${areaPath}"/>
-        <path class="pos-chart-line ${tone}" d="${linePath}"/>
-        <line class="pos-chart-entry" x1="${pad.l}" x2="${W - pad.r}" y1="${entryY.toFixed(2)}" y2="${entryY.toFixed(2)}"/>
-        <text class="pos-chart-entry-label" x="${(pad.l + 3).toFixed(1)}" y="${entryLabelY.toFixed(1)}">Entrada ${esc(fmtPrice(entry))}</text>
-        <circle class="pos-chart-dot ${tone}" cx="${lastX.toFixed(2)}" cy="${lastY.toFixed(2)}" r="3.4"/>
-        <text class="pos-chart-label" x="${pad.l}" y="${H - 5}" text-anchor="start">${esc(startLabel)}</text>
-        <text class="pos-chart-label" x="${W - pad.r}" y="${H - 5}" text-anchor="end">${esc(endLabel)}</text>
-      </svg>`;
+    const xTicks = [0, 0.5, 1].map((ratio) => {
+      const t = minT + ratio * spanMs;
+      const xx = pad.l + ratio * plotW;
+      const anchor = ratio === 0 ? "start" : ratio === 1 ? "end" : "middle";
+      return `<text class="pos-chart-label" x="${xx.toFixed(1)}" y="${H - 7}" text-anchor="${anchor}">${esc(chartTimeLabel(t, spanMs))}</text>`;
+    }).join("");
+    const quote = p.quote_asset || quoteAsset();
     const deltaPct = isNum(mark) && entry > 0 ? ((mark - entry) / entry) * 100 : NaN;
+    const stops = renderSeries.map((point) => ({
+      sx: Number(x(point.t).toFixed(2)),
+      sy: Number(y(point.p).toFixed(2)),
+      p: point.p,
+      ts: new Date(point.t).toISOString(),
+    }));
+    const chartData = {
+      kind: "position",
+      width: W,
+      height: H,
+      plotTop: pad.t,
+      plotBottom: pad.t + plotH,
+      entry,
+      quote,
+      symbol: p.symbol,
+      stops,
+    };
+    const svg = `
+      <svg class="pos-chart-svg chart-svg" viewBox="0 0 ${W} ${H}" role="img" data-chart-kind="position" data-chart="${esc(JSON.stringify(chartData))}" aria-label="Evolución de ${esc(p.symbol)} desde la compra: entrada ${esc(fmtPrice(entry))}, ahora ${isNum(mark) ? esc(fmtPrice(mark)) : "—"}">
+        <title>${esc(p.symbol)}: entrada ${esc(fmtPrice(entry))}, ahora ${isNum(mark) ? esc(fmtPrice(mark)) : "—"}</title>
+        <desc>Precio en ${esc(quote)} desde la compra hasta ahora. Usa las flechas izquierda y derecha para recorrer los puntos.</desc>
+        <text class="chart-axis-title pos-chart-axis-title" x="${pad.l}" y="11">Precio (${esc(quote)})</text>
+        ${grid.join("")}
+        <line class="pos-chart-entry" x1="${pad.l}" x2="${W - pad.r}" y1="${entryY.toFixed(2)}" y2="${entryY.toFixed(2)}"/>
+        <path class="pos-chart-line ${tone}" d="${linePath}" pointer-events="none"/>
+        <line class="chart-crosshair" visibility="hidden" x1="${pad.l}" x2="${pad.l}" y1="${pad.t}" y2="${pad.t + plotH}"/>
+        <circle class="chart-focus-dot ${tone}" cx="${lastX.toFixed(2)}" cy="${lastY.toFixed(2)}" r="3.8" visibility="hidden" pointer-events="none"/>
+        <circle class="pos-chart-dot ${tone}" cx="${lastX.toFixed(2)}" cy="${lastY.toFixed(2)}" r="3.8"/>
+        <text class="pos-chart-entry-label" x="${(pad.l + 5).toFixed(1)}" y="${entryLabelY.toFixed(1)}">Entrada ${esc(fmtPrice(entry))}</text>
+        ${xTicks}
+      </svg>`;
     const statusParts = [];
     if (cached.interval) statusParts.push(`velas ${cached.interval}`);
     if (cached.degraded) statusParts.push((cached.points || []).length ? "histórico parcial" : "histórico no disponible");
@@ -1059,6 +1435,7 @@
         <span class="label">Evolución desde la compra</span>
         <span class="delta ${pnlClass(deltaPct)}">${isNum(deltaPct) ? esc(fmtPct(deltaPct, 2, true)) : "—"}</span>
       </div>
+      <div class="chart-tooltip pos-chart-tooltip"></div>
       ${svg}
       <div class="pos-chart-foot">
         <span>Compra ${esc(fmtPrice(entry))}</span>
@@ -1121,6 +1498,7 @@
       const position = state.data.positions.find((p) => p.symbol === el.dataset.posChart);
       if (!position) return;
       el.innerHTML = positionChartHtml(position);
+      bindDataCharts(el);
     });
   }
 
@@ -1173,6 +1551,7 @@
     $("#positions-full").innerHTML = positions.length
       ? positions.map((p) => positionCard(p)).join("")
       : emptyState("Sin posiciones abiertas", "No hay compras simuladas en curso. La próxima propuesta aceptada por el filtro se ejecutará contra el libro de órdenes real de Bitvavo y aparecerá aquí.", "activity");
+    bindDataCharts($("#positions-full"));
     ensurePositionHistories(positions);
 
     const wallet = data.wallet;
@@ -1191,9 +1570,119 @@
   }
 
   // ---------- Mercado ----------
+  function syncMarketQuotes(quotes) {
+    state.marketQuote = syncQuoteFilter("market-quote-filter", "market-quote", quotes, state.marketQuote);
+  }
+
+  function filteredMarkets() {
+    const data = state.data;
+    const rows = data && Array.isArray(data.markets) ? data.markets : [];
+    const query = normSearch(state.marketSearch.trim());
+    return rows.filter((row) => {
+      const quote = marketQuote(row);
+      if (state.marketQuote !== "all" && quote !== state.marketQuote) return false;
+      if (!query) return true;
+      return normSearch(`${row.symbol} ${row.base_asset || ""} ${quote}`).includes(query);
+    });
+  }
+
+  function renderMarketRows() {
+    const data = state.data;
+    if (!data) return;
+    const body = $("#market-body");
+    const meta = $("#market-meta");
+    const clearBtn = $("#market-clear");
+    if (!body) return;
+    const total = Array.isArray(data.markets) ? data.markets.length : 0;
+    const filtered = filteredMarkets();
+    const query = state.marketSearch.trim();
+    const active = state.marketQuote !== "all" || query.length > 0;
+    const groups = new Map();
+    for (const row of filtered) {
+      const quote = marketQuote(row);
+      if (!groups.has(quote)) groups.set(quote, []);
+      groups.get(quote).push(row);
+    }
+    const ordered = orderedQuotes([...groups.keys()]);
+    const built = [];
+    for (const quote of ordered) {
+      const items = groups.get(quote) || [];
+      built.push(`
+        <tr class="group-row">
+          <td colspan="10">
+            <div class="group-cell">
+              <span class="group-quote">${esc(quote)}</span>
+              <span class="group-count">${items.length} ${items.length === 1 ? "par" : "pares"}</span>
+              <span class="group-line" aria-hidden="true"></span>
+            </div>
+          </td>
+        </tr>`);
+      for (const row of items) {
+        const a = row.analysis;
+        const [statusText, statusCls] = marketStatus(row);
+        const score = a ? a.score : null;
+        const scoreCls = score !== null && score < 50 ? "low" : "";
+        const liquidity = Number.isFinite(row.rank_score) ? row.rank_score : null;
+        const open = state.expandedMarkets.has(row.symbol);
+        built.push(`
+          <tr class="expandable ${open ? "open" : ""} ${row.in_last_scan ? "" : "stale"}" data-symbol="${esc(row.symbol)}" tabindex="0" aria-expanded="${open}">
+            <td>
+              <div class="pair">
+                <span class="coin-badge">${esc((row.base_asset || "?").slice(0, 4))}</span>
+                <div class="pair-name"><strong>${esc(row.symbol)}</strong><small>${row.in_last_scan ? "En el último escaneo" : "Fuera del último escaneo"}</small></div>
+              </div>
+            </td>
+            <td class="num mono">${fmtPrice(row.price)}</td>
+            <td class="num ${pnlClass(row.change_24h_pct)}">${fmtPct(row.change_24h_pct, 2, true)}</td>
+            <td class="num mono" title="${esc(fmtMoney(row.quote_volume_24h))}">${esc(fmtCompact(row.quote_volume_24h))}</td>
+            <td class="num">${liquidity !== null ? `<span class="liq-cell" title="Ranking de liquidez (0–1): 60 % volumen 24 h + 40 % calidad del spread. No es el Score técnico."><span class="liq-num">${fmtNum(liquidity, 3, 3)}</span><span class="liq-track"><span class="liq-fill" style="width:${Math.max(0, Math.min(100, liquidity * 100))}%"></span></span></span>` : '<span class="muted">—</span>'}</td>
+            <td class="num">${a ? `<span class="score-cell"><span class="score-num">${fmtNum(score, 1, 1)}</span><span class="score-track"><span class="score-fill ${scoreCls}" style="width:${Math.max(0, Math.min(100, score))}%"></span></span></span>` : '<span class="muted">—</span>'}</td>
+            <td>${a ? trendBadge(a.trend) : '<span class="muted">—</span>'}</td>
+            <td class="num mono">${a ? fmtNum(a.rsi, 1, 1) : "—"}</td>
+            <td class="num mono">${a ? fmtPct(a.atr_pct, 2, false) : "—"}</td>
+            <td>${statusTag(statusText, statusCls)}</td>
+          </tr>`);
+        if (open) built.push(`<tr class="detail-row"><td colspan="10">${marketDetail(row)}</td></tr>`);
+      }
+    }
+    if (!built.length) {
+      body.innerHTML = `<tr><td colspan="10">${emptyState("Sin resultados", "No hay pares que coincidan con la búsqueda o la cotización seleccionada. Prueba con otro texto o pulsa Limpiar filtros.", "activity")}</td></tr>`;
+    } else {
+      body.innerHTML = built.join("");
+    }
+    if (meta) {
+      const bits = [`${filtered.length} de ${total} ${total === 1 ? "par" : "pares"}`];
+      if (state.marketQuote !== "all") bits.push(`cotización ${state.marketQuote}`);
+      if (query) bits.push(`búsqueda «${query}»`);
+      if (ordered.length > 1) bits.push(`${ordered.length} cotizaciones`);
+      meta.textContent = bits.join(" · ");
+    }
+    if (clearBtn) clearBtn.hidden = !active;
+  }
+
+  function setMarketQuote(quote) {
+    state.marketQuote = quote || "all";
+    markFilterChips("market-quote-filter", "market-quote", state.marketQuote);
+    renderMarketRows();
+  }
+
+  function clearMarketFilters() {
+    state.marketSearch = "";
+    state.marketQuote = "all";
+    const input = $("#market-search");
+    if (input) input.value = "";
+    markFilterChips("market-quote-filter", "market-quote", "all");
+    renderMarketRows();
+  }
+
   function renderMarket() {
     const data = state.data;
     const scan = data.scan;
+    const candidateLimit = $("[data-market-candidate-limit]");
+    if (candidateLimit) {
+      const n = data.config.max_candidates;
+      candidateLimit.textContent = `${n} ${n === 1 ? "candidato" : "candidatos"}`;
+    }
     const withAnalysis = data.markets.filter((m) => m.analysis).length;
     const scanCards = [
       { label: "Último escaneo", value: `<span data-scan-last>${esc(scanLastText())}</span>`, sub: scan.last_scan_at ? fmtDateTime(scan.last_scan_at) : "Esperando primer escaneo" },
@@ -1206,39 +1695,17 @@
       <div class="scan-card"><span class="scan-label">${esc(label)}</span><span class="scan-value">${value}</span><span class="scan-sub">${esc(sub)}</span></div>`).join("");
 
     const body = $("#market-body");
+    const filters = $("#market-filters");
     if (!data.markets.length) {
-      body.innerHTML = `<tr><td colspan="9">${emptyState("Esperando datos de mercado", "El scanner consultará los tickers de Bitvavo y el analizador calculará los indicadores. Los resultados aparecerán aquí en el próximo escaneo.", "activity")}</td></tr>`;
+      if (filters) filters.hidden = true;
+      body.innerHTML = `<tr><td colspan="10">${emptyState("Esperando datos de mercado", "El scanner consultará los tickers del exchange y el analizador calculará los indicadores. Los resultados aparecerán aquí en el próximo escaneo.", "activity")}</td></tr>`;
       return;
     }
-    const rows = [];
-    for (const row of data.markets) {
-      const a = row.analysis;
-      const [statusText, statusCls] = marketStatus(row);
-      const score = a ? a.score : null;
-      const scoreCls = score !== null && score < 50 ? "low" : "";
-      const open = state.expandedMarkets.has(row.symbol);
-      rows.push(`
-        <tr class="expandable ${open ? "open" : ""} ${row.in_last_scan ? "" : "stale"}" data-symbol="${esc(row.symbol)}" tabindex="0" aria-expanded="${open}">
-          <td>
-            <div class="pair">
-              <span class="coin-badge">${esc((row.base_asset || "?").slice(0, 4))}</span>
-              <div class="pair-name"><strong>${esc(row.symbol)}</strong><small>${row.in_last_scan ? "En el último escaneo" : "Fuera del último escaneo"}</small></div>
-            </div>
-          </td>
-          <td class="num mono">${fmtPrice(row.price)}</td>
-          <td class="num ${pnlClass(row.change_24h_pct)}">${fmtPct(row.change_24h_pct, 2, true)}</td>
-          <td class="num mono" title="${esc(fmtMoney(row.quote_volume_24h))}">${esc(fmtCompact(row.quote_volume_24h))}</td>
-          <td class="num">${a ? `<span class="score-cell"><span class="score-num">${fmtNum(score, 1, 1)}</span><span class="score-track"><span class="score-fill ${scoreCls}" style="width:${Math.max(0, Math.min(100, score))}%"></span></span></span>` : '<span class="muted">—</span>'}</td>
-          <td>${a ? trendBadge(a.trend) : '<span class="muted">—</span>'}</td>
-          <td class="num mono">${a ? fmtNum(a.rsi, 1, 1) : "—"}</td>
-          <td class="num mono">${a ? fmtPct(a.atr_pct, 2, false) : "—"}</td>
-          <td>${statusTag(statusText, statusCls)}</td>
-        </tr>`);
-      if (open) {
-        rows.push(`<tr class="detail-row"><td colspan="9">${marketDetail(row)}</td></tr>`);
-      }
-    }
-    body.innerHTML = rows.join("");
+    if (filters) filters.hidden = false;
+    const input = $("#market-search");
+    if (input && document.activeElement !== input && input.value !== state.marketSearch) input.value = state.marketSearch;
+    syncMarketQuotes(orderedQuotes(data.markets.map(marketQuote)));
+    renderMarketRows();
   }
 
   function marketDetail(row) {
@@ -1324,6 +1791,143 @@
   }
 
   // ---------- Operaciones ----------
+  function syncTradeQuotes(quotes) {
+    state.tradesQuote = syncQuoteFilter("trades-quote-filter", "trade-quote", quotes, state.tradesQuote);
+  }
+
+  function filteredTrades() {
+    const data = state.data;
+    const trades = data && Array.isArray(data.trades) ? data.trades : [];
+    const query = normSearch(state.tradesSearch.trim());
+    const now = Date.now();
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const minTime = state.tradesPeriod === "today"
+      ? today.getTime()
+      : state.tradesPeriod === "7d"
+        ? now - 7 * 86400000
+        : state.tradesPeriod === "30d"
+          ? now - 30 * 86400000
+          : null;
+    return trades.filter((t) => {
+      const tq = tradeQuote(t);
+      if (state.tradesQuote !== "all" && tq !== state.tradesQuote) return false;
+      const pnl = Number(t.net_pnl_quote);
+      if (state.tradesResult === "win" && !(pnl > 0)) return false;
+      if (state.tradesResult === "loss" && !(pnl < 0)) return false;
+      if (state.tradesReason !== "all" && tradeReasonKey(t) !== state.tradesReason) return false;
+      if (minTime !== null) {
+        const closed = Date.parse(t.closed_at);
+        if (!Number.isFinite(closed) || closed < minTime) return false;
+      }
+      if (!query) return true;
+      return normSearch(`${t.symbol} ${t.base_asset || ""} ${tq}`).includes(query);
+    });
+  }
+
+  function renderTradeRows() {
+    const data = state.data;
+    if (!data) return;
+    const body = $("#trades-body");
+    const meta = $("#trades-meta");
+    const clearBtn = $("#trades-clear");
+    if (!body) return;
+    const all = Array.isArray(data.trades) ? data.trades : [];
+    const filtered = filteredTrades();
+    const query = state.tradesSearch.trim();
+    const active = query.length > 0 || state.tradesQuote !== "all" || state.tradesResult !== "all" || state.tradesReason !== "all" || state.tradesPeriod !== "all";
+    if (!filtered.length) {
+      body.innerHTML = `<tr><td colspan="10">${emptyState("Sin operaciones con estos filtros", "Prueba a cambiar la búsqueda, la cotización, el resultado, el motivo o el periodo.", "receipt")}</td></tr>`;
+    } else {
+      const rows = [];
+      for (const t of filtered) {
+        const open = state.expandedTrades.has(t.id);
+        const tq = tradeQuote(t);
+        rows.push(`
+          <tr class="expandable ${open ? "open" : ""}" data-trade="${esc(t.id)}" tabindex="0" aria-expanded="${open}">
+            <td><div class="pair"><span class="coin-badge">${esc((t.base_asset || "?").slice(0, 4))}</span><div class="pair-name"><strong>${esc(t.symbol)}</strong><small>Score ${fmtNum(t.score, 1, 1)}</small></div></div></td>
+            <td class="nowrap">${esc(fmtShortDate(t.closed_at))}</td>
+            <td class="num mono">${fmtPrice(t.entry_price)}</td>
+            <td class="num mono">${fmtPrice(t.exit_price)}</td>
+            <td class="num mono">${fmtQty(t.quantity)}</td>
+            <td class="num mono">${fmtMoneyQuote(t.fees_quote, tq, 4)}</td>
+            <td class="num mono ${pnlClass(t.net_pnl_quote)}">${esc(fmtPnlSignedQuote(t.net_pnl_quote, tq, 4))}</td>
+            <td class="num mono ${pnlClass(t.net_pnl_pct)}">${esc(fmtPct(t.net_pnl_pct, 2, true))}</td>
+            <td>${exitReasonTag(t.exit_reason, Number(t.net_pnl_quote) > 0)}</td>
+            <td class="num mono">${esc(fmtDuration(t.duration_secs))}</td>
+          </tr>`);
+        if (open) {
+          rows.push(`
+            <tr class="detail-row"><td colspan="10">
+              <div class="detail-box">
+                <div class="detail-section">
+                  <h4>Desglose económico</h4>
+                  <div class="detail-kv">
+                    <div><span class="k">Invertido (con comisión)</span><span class="v">${fmtMoneyQuote(t.quote_invested, tq, 4)}</span></div>
+                    <div><span class="k">Recibido neto</span><span class="v">${fmtMoneyQuote(t.quote_received, tq, 4)}</span></div>
+                    <div><span class="k">PnL bruto</span><span class="v">${fmtPnlSignedQuote(t.gross_pnl_quote, tq, 4)} (${fmtPct(t.gross_pnl_pct, 2, true)})</span></div>
+                    <div><span class="k">Comisión entrada</span><span class="v">${fmtMoneyQuote(t.entry_fee_quote, tq, 4)}</span></div>
+                    <div><span class="k">Comisión salida</span><span class="v">${fmtMoneyQuote(t.exit_fee_quote, tq, 4)}</span></div>
+                    <div><span class="k">Comisiones totales</span><span class="v">${fmtMoneyQuote(t.fees_quote, tq, 4)}</span></div>
+                    <div><span class="k">PnL neto</span><span class="v ${pnlClass(t.net_pnl_quote)}">${fmtPnlSignedQuote(t.net_pnl_quote, tq, 4)} (${fmtPct(t.net_pnl_pct, 2, true)})</span></div>
+                  </div>
+                </div>
+                <div class="detail-section">
+                  <h4>Ejecución y trazabilidad</h4>
+                  <div class="detail-kv">
+                    <div><span class="k">Apertura</span><span class="v">${fmtDateTime(t.opened_at)}</span></div>
+                    <div><span class="k">Cierre</span><span class="v">${fmtDateTime(t.closed_at)}</span></div>
+                    <div><span class="k">Duración</span><span class="v">${fmtDuration(t.duration_secs)}</span></div>
+                    <div><span class="k">Deslizamiento entrada</span><span class="v">${fmtPct(t.entry_slippage_pct, 3, true)}</span></div>
+                    <div><span class="k">Deslizamiento salida</span><span class="v">${fmtPct(t.exit_slippage_pct, 3, true)}</span></div>
+                    <div><span class="k">Spread entrada</span><span class="v">${fmtPct(t.entry_spread_pct, 3, false)}</span></div>
+                    <div><span class="k">Spread salida</span><span class="v">${fmtPct(t.exit_spread_pct, 3, false)}</span></div>
+                    <div><span class="k">Score de entrada</span><span class="v">${fmtNum(t.score, 1, 1)}</span></div>
+                    <div><span class="k">Orden entrada</span><span class="v mono">${esc(t.entry_order_id)}</span></div>
+                    <div><span class="k">Orden salida</span><span class="v mono">${esc(t.exit_order_id)}</span></div>
+                  </div>
+                </div>
+              </div>
+            </td></tr>`);
+        }
+      }
+      body.innerHTML = rows.join("");
+    }
+    if (meta) {
+      const bits = [`${filtered.length} de ${all.length} ${all.length === 1 ? "operación" : "operaciones"}`];
+      if (query) bits.push(`búsqueda «${query}»`);
+      if (state.tradesQuote !== "all") bits.push(`cotización ${state.tradesQuote}`);
+      if (state.tradesResult !== "all") bits.push(state.tradesResult === "win" ? "solo ganadoras" : "solo perdedoras");
+      if (state.tradesReason !== "all") bits.push(`motivo ${({ take_profit: "take profit", stop_loss: "stop loss", trailing_stop: "trailing stop", manual: "cierre manual" }[state.tradesReason] || state.tradesReason)}`);
+      if (state.tradesPeriod !== "all") bits.push(`periodo ${({ today: "hoy", "7d": "últimos 7 días", "30d": "últimos 30 días" }[state.tradesPeriod] || state.tradesPeriod)}`);
+      meta.textContent = bits.join(" · ");
+    }
+    if (clearBtn) clearBtn.hidden = !active;
+  }
+
+  function setTradeQuote(quote) {
+    state.tradesQuote = quote || "all";
+    markFilterChips("trades-quote-filter", "trade-quote", state.tradesQuote);
+    renderTradeRows();
+  }
+
+  function clearTradeFilters() {
+    state.tradesSearch = "";
+    state.tradesQuote = "all";
+    state.tradesResult = "all";
+    state.tradesReason = "all";
+    state.tradesPeriod = "all";
+    const input = $("#trades-search");
+    if (input) input.value = "";
+    const reason = $("#trades-reason");
+    if (reason) reason.value = "all";
+    const period = $("#trades-period");
+    if (period) period.value = "all";
+    markFilterChips("trades-result-filter", "trade-result", "all");
+    markFilterChips("trades-quote-filter", "trade-quote", "all");
+    renderTradeRows();
+  }
+
   function renderTrades() {
     const data = state.data;
     const perf = data.performance;
@@ -1338,63 +1942,19 @@
       <div class="trade-stat"><span class="label">${esc(label)}</span><div class="value ${cls}">${esc(value)}</div><div class="sub">${esc(sub)}</div></div>`).join("");
 
     const body = $("#trades-body");
+    const filters = $("#trades-filters");
     if (!trades.length) {
+      if (filters) filters.hidden = true;
+      const meta = $("#trades-meta");
+      if (meta) meta.textContent = "";
       body.innerHTML = `<tr><td colspan="10">${emptyState("Todavía no hay operaciones cerradas", "Cuando el vigilante de ventas cierre una posición por stop loss, take profit o trailing stop, la operación aparecerá aquí con el desglose completo de comisiones y PnL neto.", "receipt")}</td></tr>`;
       return;
     }
-    const rows = [];
-    for (const t of trades) {
-      const open = state.expandedTrades.has(t.id);
-      const tq = tradeQuote(t);
-      rows.push(`
-        <tr class="expandable ${open ? "open" : ""}" data-trade="${esc(t.id)}" tabindex="0" aria-expanded="${open}">
-          <td><div class="pair"><span class="coin-badge">${esc((t.base_asset || "?").slice(0, 4))}</span><div class="pair-name"><strong>${esc(t.symbol)}</strong><small>Score ${fmtNum(t.score, 1, 1)}</small></div></div></td>
-          <td class="nowrap">${esc(fmtShortDate(t.closed_at))}</td>
-          <td class="num mono">${fmtPrice(t.entry_price)}</td>
-          <td class="num mono">${fmtPrice(t.exit_price)}</td>
-          <td class="num mono">${fmtQty(t.quantity)}</td>
-          <td class="num mono">${fmtMoneyQuote(t.fees_quote, tq, 4)}</td>
-          <td class="num mono ${pnlClass(t.net_pnl_quote)}">${esc(fmtPnlSignedQuote(t.net_pnl_quote, tq, 4))}</td>
-          <td class="num mono ${pnlClass(t.net_pnl_pct)}">${esc(fmtPct(t.net_pnl_pct, 2, true))}</td>
-          <td>${exitReasonTag(t.exit_reason, Number(t.net_pnl_quote) > 0)}</td>
-          <td class="num mono">${esc(fmtDuration(t.duration_secs))}</td>
-        </tr>`);
-      if (open) {
-        rows.push(`
-          <tr class="detail-row"><td colspan="10">
-            <div class="detail-box">
-              <div class="detail-section">
-                <h4>Desglose económico</h4>
-                <div class="detail-kv">
-                  <div><span class="k">Invertido (con comisión)</span><span class="v">${fmtMoneyQuote(t.quote_invested, tq, 4)}</span></div>
-                  <div><span class="k">Recibido neto</span><span class="v">${fmtMoneyQuote(t.quote_received, tq, 4)}</span></div>
-                  <div><span class="k">PnL bruto</span><span class="v">${fmtPnlSignedQuote(t.gross_pnl_quote, tq, 4)} (${fmtPct(t.gross_pnl_pct, 2, true)})</span></div>
-                  <div><span class="k">Comisión entrada</span><span class="v">${fmtMoneyQuote(t.entry_fee_quote, tq, 4)}</span></div>
-                  <div><span class="k">Comisión salida</span><span class="v">${fmtMoneyQuote(t.exit_fee_quote, tq, 4)}</span></div>
-                  <div><span class="k">Comisiones totales</span><span class="v">${fmtMoneyQuote(t.fees_quote, tq, 4)}</span></div>
-                  <div><span class="k">PnL neto</span><span class="v ${pnlClass(t.net_pnl_quote)}">${fmtPnlSignedQuote(t.net_pnl_quote, tq, 4)} (${fmtPct(t.net_pnl_pct, 2, true)})</span></div>
-                </div>
-              </div>
-              <div class="detail-section">
-                <h4>Ejecución y trazabilidad</h4>
-                <div class="detail-kv">
-                  <div><span class="k">Apertura</span><span class="v">${fmtDateTime(t.opened_at)}</span></div>
-                  <div><span class="k">Cierre</span><span class="v">${fmtDateTime(t.closed_at)}</span></div>
-                  <div><span class="k">Duración</span><span class="v">${fmtDuration(t.duration_secs)}</span></div>
-                  <div><span class="k">Deslizamiento entrada</span><span class="v">${fmtPct(t.entry_slippage_pct, 3, true)}</span></div>
-                  <div><span class="k">Deslizamiento salida</span><span class="v">${fmtPct(t.exit_slippage_pct, 3, true)}</span></div>
-                  <div><span class="k">Spread entrada</span><span class="v">${fmtPct(t.entry_spread_pct, 3, false)}</span></div>
-                  <div><span class="k">Spread salida</span><span class="v">${fmtPct(t.exit_spread_pct, 3, false)}</span></div>
-                  <div><span class="k">Score de entrada</span><span class="v">${fmtNum(t.score, 1, 1)}</span></div>
-                  <div><span class="k">Orden entrada</span><span class="v mono">${esc(t.entry_order_id)}</span></div>
-                  <div><span class="k">Orden salida</span><span class="v mono">${esc(t.exit_order_id)}</span></div>
-                </div>
-              </div>
-            </div>
-          </td></tr>`);
-      }
-    }
-    body.innerHTML = rows.join("");
+    if (filters) filters.hidden = false;
+    const input = $("#trades-search");
+    if (input && document.activeElement !== input && input.value !== state.tradesSearch) input.value = state.tradesSearch;
+    syncTradeQuotes(orderedQuotes(trades.map((t) => tradeQuote(t))));
+    renderTradeRows();
   }
 
   // ---------- API ----------
@@ -1426,7 +1986,7 @@
   function limitMeterHtml(pct, level, markers = [], ariaLabel = "") {
     const width = Math.max(0, Math.min(100, isNum(pct) ? pct : 0));
     const markerHtml = markers.map((marker) => `<span class="limit-meter-marker ${esc(marker.cls || "")}" style="left:${Math.max(0, Math.min(100, marker.at))}%" title="${esc(marker.title || "")}"></span>`).join("");
-    return `<div class="limit-meter ${esc(level)}" role="img" aria-label="${esc(ariaLabel)}"><span class="limit-meter-fill" style="width:${width.toFixed(1)}%"></span>${markerHtml}</div>`;
+    return `<div class="limit-meter ${esc(level)}" role="img" aria-label="${esc(ariaLabel)}"><span class="limit-meter-fill" style="transform:scaleX(${(width / 100).toFixed(4)})"></span>${markerHtml}</div>`;
   }
   function rateLimitCellHtml(remaining, limit, httpStatus) {
     const stateInfo = rateLimitState(remaining, limit, httpStatus);
@@ -1695,8 +2255,17 @@
           title: "Límites y pausas automáticas",
           fields: [
             ["cooldown_after_stop_minutes", "Enfriamiento tras stop loss (min · 0 = desactivado)", "Tras cerrar una posición por stop loss, el símbolo no se vuelve a comprar durante estos minutos (COOLDOWN_AFTER_STOP_MINUTES)."],
-            ["max_daily_loss_pct", "Pérdida diaria máxima (% · 0 = desactivado)", "Si el capital operativo cae desde el inicio del día más que este porcentaje, el bot se pausa automáticamente (MAX_DAILY_LOSS_PCT)."],
-            ["max_drawdown_pct", "Drawdown máximo (% · 0 = desactivado)", "Si la caída desde el pico del capital operativo supera este porcentaje, el bot se pausa automáticamente (MAX_DRAWDOWN_PCT)."],
+            ["max_daily_loss_pct", "Pérdida diaria máxima (% · 0 = desactivado)", "Si el capital operativo cae desde el inicio del día más que este porcentaje, el bot se pausa automáticamente; no cuenta depósitos ni retiradas (MAX_DAILY_LOSS_PCT)."],
+            ["max_drawdown_pct", "Drawdown máximo (% · 0 = desactivado)", "Si la caída desde el pico del capital operativo supera este porcentaje, el bot se pausa automáticamente; no cuenta depósitos ni retiradas (MAX_DRAWDOWN_PCT)."],
+          ],
+        },
+        {
+          title: "Límites de cartera y correlación",
+          fields: [
+            ["max_portfolio_exposure_pct", "Exposición total máxima (% · 0 = desactivado)", "Porcentaje máximo del capital que puede estar invertido a la vez en todas las posiciones abiertas; si una compra lo supera, se rechaza. Si falta un tipo de cambio o la cartera no se puede valorar, la compra también se rechaza (MAX_PORTFOLIO_EXPOSURE_PCT)."],
+            ["max_base_concentration_pct", "Concentración por moneda base (% · 0 = desactivado)", "Peso máximo de una misma moneda base sobre el capital total; agrupa posiciones de distintas cotizaciones (MAX_BASE_CONCENTRATION_PCT)."],
+            ["max_quote_concentration_pct", "Concentración por cotización (% · 0 = desactivado)", "Peso máximo del capital invertido en posiciones de una misma cotización, por ejemplo USDC o EUR (MAX_QUOTE_CONCENTRATION_PCT)."],
+            ["max_correlation", "Correlación máxima entre posiciones (0–1 · 0 = desactivado)", "Correlación de Pearson máxima de las rentabilidades de las velas entre el nuevo símbolo y las posiciones abiertas; si no se puede verificar con velas reales, la compra se rechaza (MAX_CORRELATION)."],
           ],
         },
       ],
@@ -1708,8 +2277,7 @@
   }
 
   function configFieldHtml(c, key, label, help) {
-    const hasDraft = state.configDraft && Object.prototype.hasOwnProperty.call(state.configDraft, key);
-    const raw = hasDraft ? state.configDraft[key] : c[key];
+    const raw = c[key];
     const id = `config-field-${key}`;
     const displayLabel = String(label).replaceAll("{quote}", quoteAsset());
     const labelHtml = `<span class="config-label">${esc(displayLabel)} ${tooltipHtml(help)}</span>`;
@@ -1750,14 +2318,19 @@
     if (!scope) return;
     const busy = state.configSaving;
     const dirty = state.configDirty;
+    const count = state.configDirtyCount || 0;
+    const dirtyText = count > 0 ? `${count} ${count === 1 ? "campo" : "campos"} sin guardar` : "Cambios sin guardar";
     $$("[data-config-status]", scope).forEach((status) => {
-      status.textContent = busy ? "Guardando…" : (state.configError || (dirty ? "Cambios sin guardar" : "Sin cambios pendientes"));
+      status.textContent = busy ? "Guardando…" : (state.configError || (dirty ? dirtyText : "Sin cambios pendientes"));
       status.classList.toggle("error", !busy && Boolean(state.configError));
       status.classList.toggle("dirty", !busy && !state.configError && dirty);
     });
     $$("[data-config-save]", scope).forEach((btn) => { btn.disabled = busy || !dirty; });
     $$("[data-config-discard]", scope).forEach((btn) => { btn.disabled = busy || !dirty; });
     $$("[data-config-preset]", scope).forEach((btn) => { btn.disabled = busy; });
+    $$('[data-config-tab="strategy"], [data-config-tab="risk"]', scope).forEach((tab) => {
+      tab.classList.toggle("has-unsaved", dirty || Boolean(state.configError));
+    });
   }
 
   function configPayloadFromForm() {
@@ -1784,25 +2357,38 @@
     return { values };
   }
 
-  function configPayloadFromConfig(c) {
-    const values = {};
-    for (const el of configFieldEls()) {
-      const key = el.dataset.configField;
-      const value = c[key];
-      values[key] = Array.isArray(value) ? [...value].sort() : value;
+  function configFieldDiffers(el, c) {
+    const key = el.dataset.configField;
+    const kind = el.dataset.configKind;
+    const saved = c[key];
+    if (kind === "bool") return el.checked !== Boolean(saved);
+    if (kind === "list") {
+      const list = el.value.split(",").map((part) => part.trim().toUpperCase()).filter(Boolean).sort();
+      const savedList = Array.isArray(saved) ? [...saved].map((part) => String(part).toUpperCase()).sort() : [];
+      return JSON.stringify(list) !== JSON.stringify(savedList);
     }
-    return values;
+    if (kind === "number") {
+      const raw = el.value.trim();
+      if (raw === "") return true;
+      const num = Number(raw);
+      if (!Number.isFinite(num)) return true;
+      return num !== Number(saved);
+    }
+    return el.value !== String(saved ?? "");
   }
 
-  function syncConfigDraftFromForm() {
+  function syncConfigDirtyState() {
     if (!state.data) return;
-    const draft = {};
+    let dirtyCount = 0;
     for (const el of configFieldEls()) {
-      draft[el.dataset.configField] = el.type === "checkbox" ? el.checked : el.value;
+      const differs = configFieldDiffers(el, state.data.config);
+      const field = el.closest(".config-field");
+      if (field) field.classList.toggle("is-dirty", differs);
+      if (differs) dirtyCount++;
     }
-    state.configDraft = draft;
     const parsed = configPayloadFromForm();
-    state.configDirty = parsed.error ? true : JSON.stringify(parsed.values) !== JSON.stringify(configPayloadFromConfig(state.data.config));
+    state.configDirty = parsed.error ? true : dirtyCount > 0;
+    state.configDirtyCount = dirtyCount;
     state.configError = "";
     updateConfigBar();
   }
@@ -1823,8 +2409,8 @@
       const updated = JSON.parse(text);
       state.data.config = updated;
       if (state.data.bot) state.data.bot.max_open_positions = updated.max_open_positions;
-      state.configDraft = null;
       state.configDirty = false;
+      state.configDirtyCount = 0;
       state.configSaving = false;
       state.configError = "";
       renderChrome();
@@ -1852,6 +2438,8 @@
     if (discardBtn) discardBtn.disabled = busy || !dirty;
     const resetBtn = $("#markets-reset");
     if (resetBtn) resetBtn.disabled = busy;
+    const tab = $('[data-config-tab="markets"]');
+    if (tab) tab.classList.toggle("has-unsaved", !busy && dirty);
   }
 
   function renderMarketsEditor(force = false) {
@@ -2132,9 +2720,9 @@
       return;
     }
     const exchangeName = c.exchange_name || "Bitvavo";
-    const saveBar = (statusId) => `
-      <div class="config-save-bar">
-        <span id="${statusId}" class="config-status" role="status" aria-live="polite" data-config-status></span>
+    const saveBar = (bottom = false) => `
+      <div class="config-save-bar${bottom ? " config-save-bottom" : ""}">
+        <span class="config-status"${bottom ? "" : ' role="status" aria-live="polite"'} data-config-status></span>
         <div class="config-save-actions">
           <button type="button" class="btn ghost" data-config-discard ${busy || !dirty ? "disabled" : ""}>Descartar</button>
           <button type="button" class="btn primary" data-config-save ${busy || !dirty ? "disabled" : ""}>Guardar cambios</button>
@@ -2158,16 +2746,18 @@
           <button type="button" class="btn" data-config-preset="high_risk" ${busy ? "disabled" : ""}>Alto riesgo</button>
         </div>
       </article>
-      ${saveBar("config-status")}
+      ${saveBar()}
       <div class="config-grid config-edit-grid">
         ${configCardHtml(c, CONFIG_GROUPS[0])}
       </div>
+      ${saveBar(true)}
       <p class="muted config-tab-hint">Los campos de riesgo, salidas y pausas automáticas están en la pestaña <strong>Riesgo y salidas</strong>.</p>`;
     riskContent.innerHTML = `
-      ${saveBar("config-risk-status")}
+      ${saveBar()}
       <div class="config-grid config-edit-grid">
         ${configCardHtml(c, CONFIG_GROUPS[1])}
       </div>
+      ${saveBar(true)}
       <p class="muted config-tab-hint">Los perfiles completos y los campos de entrada están en la pestaña <strong>Estrategia y filtro</strong>.</p>`;
     renderSystemConfig();
     updateConfigBar();
@@ -2175,6 +2765,24 @@
 
   // ---------- Pestañas de configuración, papel y exchanges ----------
   const CONFIG_TABS = ["strategy", "risk", "paper", "markets", "exchanges", "system", "live"];
+  const CONFIG_TAB_META = {
+    strategy: { title: "Estrategia y filtro", desc: "Perfiles completos, ritmo de escaneo, análisis técnico y umbrales de compra. Los cambios se aplican en caliente." },
+    risk: { title: "Riesgo y salidas", desc: "Tamaño de posición, stop, objetivo, trailing, límites de cartera y pausas automáticas." },
+    paper: { title: "Paper", desc: "Cartera simulada: saldo inicial por cotización, comisión y reinicio o limpieza del historial." },
+    markets: { title: "Mercados", desc: "Elige qué monedas operar en cada cotización. Los cambios se aplican en el siguiente escaneo." },
+    exchanges: { title: "Exchange", desc: "Exchange activo y catálogo de fichas. El cambio se guarda para el próximo reinicio." },
+    system: { title: "Conexión y sistema", desc: "Datos de solo lectura: sesión, conexión, rutas de archivos y reglas de precisión del exchange." },
+    live: { title: "Uso real (live)", desc: "Modo guardado y credenciales de Bitvavo. El cambio de modo se aplica al reiniciar." },
+  };
+  function syncConfigGuide() {
+    const meta = CONFIG_TAB_META[state.configTab] || CONFIG_TAB_META.strategy;
+    const num = $("#config-guide-num");
+    const title = $("#config-guide-title");
+    const desc = $("#config-guide-desc");
+    if (num) num.textContent = String(Math.max(0, CONFIG_TABS.indexOf(state.configTab)) + 1);
+    if (title) title.textContent = meta.title;
+    if (desc) desc.textContent = meta.desc;
+  }
   function setConfigTab(tab) {
     if (!CONFIG_TABS.includes(tab)) return;
     state.configTab = tab;
@@ -2182,12 +2790,18 @@
       const on = btn.dataset.configTab === tab;
       btn.classList.toggle("active", on);
       btn.setAttribute("aria-selected", on ? "true" : "false");
+      btn.tabIndex = on ? 0 : -1;
     });
     $$(".config-panel").forEach((panel) => {
       const on = panel.dataset.configPanel === tab;
       panel.classList.toggle("active", on);
       panel.hidden = !on;
     });
+    syncConfigGuide();
+    const activeTab = $(".config-tab.active");
+    if (activeTab && typeof activeTab.scrollIntoView === "function") {
+      activeTab.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
     if (tab === "paper") { renderPaperSettings(true); fetchPaper(true); }
     if (tab === "exchanges") { renderExchangesManager(true); fetchExchanges(true); }
     if (tab === "markets") fetchMarkets(true);
@@ -2542,6 +3156,51 @@
     }
   }
 
+  async function triggerEmergency() {
+    if (!state.data || !state.data.bot.running || state.emergencyBusy) return;
+    const positions = state.data.positions.length;
+    const isLive = state.data.config.mode === "live";
+    const action = positions > 0 ? "close_all" : "pause";
+    const closeText = positions > 0
+      ? (isLive
+        ? `Se enviarán órdenes de VENTA REAL a mercado en Bitvavo para cerrar las ${positions} posiciones abiertas.`
+        : `Se simulará la venta a mercado de las ${positions} posiciones abiertas.`)
+      : "No hay posiciones abiertas que cerrar.";
+    const message = `¿Activar el botón de emergencia?\n\nSe pausará el bot de forma persistente (no se reanuda solo) y se bloquearán compras nuevas. ${closeText}\n\nSolo se quitará la pausa al pulsar Reanudar.`;
+    if (!window.confirm(message)) return;
+    state.emergencyBusy = true;
+    renderChrome();
+    try {
+      const response = await apiFetch("/api/emergency", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      const text = await response.text();
+      if (!response.ok) throw new Error(text.trim() || `HTTP ${response.status}`);
+      const result = JSON.parse(text);
+      state.emergencyBusy = false;
+      if (state.data && state.data.bot) {
+        state.data.bot.paused = true;
+        state.data.bot.paused_at = state.data.bot.paused_at || new Date().toISOString();
+      }
+      const closed = Array.isArray(result.closed) ? result.closed.length : 0;
+      const failed = Array.isArray(result.failed) ? result.failed.length : 0;
+      renderChrome();
+      renderActiveView();
+      const detail = closed || failed
+        ? ` · ${closed} cerrada${closed === 1 ? "" : "s"}${failed ? `, ${failed} con error` : ""}`
+        : "";
+      showToast(`Emergencia activada: bot en pausa persistente${detail}`);
+      fetchData();
+    } catch (error) {
+      state.emergencyBusy = false;
+      renderChrome();
+      const message = error instanceof Error && error.message ? error.message : "Error de conexión";
+      showToast(`No se pudo activar la emergencia: ${message}`);
+    }
+  }
+
   function liveField(label, tip, control) {
     return `<label class="config-field"><span class="config-label">${esc(label)} ${tooltipHtml(tip)}</span>${control}</label>`;
   }
@@ -2558,6 +3217,8 @@
     status.classList.toggle("dirty", !busy && !state.liveError && dirty);
     $$("[data-live-save]", container).forEach((btn) => { btn.disabled = busy || !dirty; });
     $$("[data-live-discard]", container).forEach((btn) => { btn.disabled = busy || !dirty; });
+    const tab = $('[data-config-tab="live"]');
+    if (tab) tab.classList.toggle("has-unsaved", dirty);
   }
 
   function renderLiveSettings(force = false) {
@@ -2721,6 +3382,184 @@
   }
 
   // ---------- Ayuda ----------
+  function restoreHelpHighlights() {
+    const scope = $("#view-help");
+    if (!scope) return;
+    $$("mark.help-hit", scope).forEach((mark) => {
+      const parent = mark.parentNode;
+      if (!parent) return;
+      parent.replaceChild(document.createTextNode(mark.textContent || ""), mark);
+      parent.normalize();
+    });
+    if (Array.isArray(state.helpAutoOpen)) {
+      for (const detail of state.helpAutoOpen) {
+        if (detail && detail.isConnected) detail.open = false;
+      }
+    }
+    state.helpAutoOpen = [];
+  }
+
+  function foldWithMap(text) {
+    let folded = "";
+    const units = [];
+    let offset = 0;
+    for (const ch of text) {
+      const part = ch.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+      for (let i = 0; i < part.length; i++) units.push({ start: offset, end: offset + ch.length });
+      folded += part;
+      offset += ch.length;
+    }
+    return { folded, units };
+  }
+
+  function activateHelpHit(index, scroll) {
+    const scope = $("#view-help");
+    if (!scope) return;
+    const marks = $$("mark.help-hit", scope);
+    if (!marks.length) return;
+    const total = marks.length;
+    const next = ((index % total) + total) % total;
+    marks.forEach((mark, i) => mark.classList.toggle("help-hit-active", i === next));
+    state.helpHitIndex = next;
+    const active = marks[next];
+    if (active) {
+      const details = active.closest("details");
+      if (details && !details.open) {
+        details.open = true;
+        if (!state.helpAutoOpen.includes(details)) state.helpAutoOpen.push(details);
+      }
+      if (scroll && typeof active.scrollIntoView === "function") {
+        const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        active.scrollIntoView({ block: "center", inline: "nearest", behavior: reduce ? "auto" : "smooth" });
+      }
+    }
+    const query = state.helpSearch.trim();
+    if (query) {
+      const sections = $$(".help-section", scope).filter((section) => !section.hidden).length;
+      const countEl = $("#help-search-count");
+      if (countEl) countEl.textContent = `${next + 1} de ${total} ${total === 1 ? "coincidencia" : "coincidencias"} en ${sections} ${sections === 1 ? "sección" : "secciones"}`;
+    }
+  }
+
+  function applyHelpSearch() {
+    const scope = $("#view-help");
+    if (!scope) return;
+    restoreHelpHighlights();
+    const sections = $$(".help-section", scope);
+    const toc = $("#help-toc");
+    const rawQuery = state.helpSearch.trim();
+    const query = normSearch(rawQuery);
+    const countEl = $("#help-search-count");
+    const prevBtn = $("#help-search-prev");
+    const nextBtn = $("#help-search-next");
+    const clearBtn = $("#help-search-clear");
+    const noResults = $("#help-no-results");
+    if (!query) {
+      sections.forEach((section) => { section.hidden = false; });
+      if (toc) {
+        toc.hidden = false;
+        $$("a", toc).forEach((a) => { a.hidden = false; });
+      }
+      if (noResults) noResults.classList.add("hidden");
+      if (countEl) countEl.textContent = "Busca en los capítulos de la guía";
+      if (prevBtn) prevBtn.disabled = true;
+      if (nextBtn) nextBtn.disabled = true;
+      if (clearBtn) clearBtn.disabled = true;
+      state.helpHitIndex = 0;
+      return;
+    }
+    if (clearBtn) clearBtn.disabled = false;
+    let totalHits = 0;
+    let sectionHits = 0;
+    for (const section of sections) {
+      let sectionCount = 0;
+      const walker = document.createTreeWalker(section, NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+          if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+          if (node.parentElement && node.parentElement.closest("mark.help-hit")) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        },
+      });
+      const textNodes = [];
+      while (walker.nextNode()) textNodes.push(walker.currentNode);
+      for (const node of textNodes) {
+        const text = node.nodeValue;
+        const { folded, units } = foldWithMap(text);
+        if (!folded || folded.length < query.length) continue;
+        const ranges = [];
+        let from = 0;
+        while (from <= folded.length - query.length) {
+          const at = folded.indexOf(query, from);
+          if (at === -1) break;
+          const start = units[at].start;
+          const end = units[at + query.length - 1].end;
+          if (end > start) ranges.push([start, end]);
+          from = at + Math.max(1, query.length);
+        }
+        if (!ranges.length) continue;
+        const frag = document.createDocumentFragment();
+        let cursor = 0;
+        for (const [start, end] of ranges) {
+          if (start > cursor) frag.appendChild(document.createTextNode(text.slice(cursor, start)));
+          const mark = document.createElement("mark");
+          mark.className = "help-hit";
+          mark.textContent = text.slice(start, end);
+          frag.appendChild(mark);
+          sectionCount++;
+          cursor = end;
+        }
+        if (cursor < text.length) frag.appendChild(document.createTextNode(text.slice(cursor)));
+        if (node.parentNode) node.parentNode.replaceChild(frag, node);
+      }
+      const visible = sectionCount > 0;
+      section.hidden = !visible;
+      if (visible) {
+        sectionHits++;
+        totalHits += sectionCount;
+        $$("details", section).forEach((detail) => {
+          if (detail.querySelector("mark.help-hit") && !detail.open) {
+            detail.open = true;
+            state.helpAutoOpen.push(detail);
+          }
+        });
+      }
+    }
+    if (toc) {
+      const visibleIds = new Set(sections.filter((section) => !section.hidden).map((section) => section.id));
+      $$("a", toc).forEach((a) => {
+        const id = (a.getAttribute("href") || "").replace(/^#/, "");
+        a.hidden = !visibleIds.has(id);
+      });
+      toc.hidden = visibleIds.size === 0;
+    }
+    if (noResults) {
+      noResults.classList.toggle("hidden", totalHits > 0);
+      const queryEl = $("#help-no-results-query");
+      if (queryEl) queryEl.textContent = `«${rawQuery}»`;
+    }
+    if (prevBtn) prevBtn.disabled = totalHits === 0;
+    if (nextBtn) nextBtn.disabled = totalHits === 0;
+    if (totalHits === 0) {
+      if (countEl) countEl.textContent = "Sin coincidencias";
+      state.helpHitIndex = 0;
+      return;
+    }
+    activateHelpHit(0, false);
+  }
+
+  function stepHelpHit(delta) {
+    const marks = $$("#view-help mark.help-hit");
+    if (!marks.length) return;
+    activateHelpHit(state.helpHitIndex + delta, true);
+  }
+
+  function clearHelpSearch() {
+    state.helpSearch = "";
+    const input = $("#help-search");
+    if (input) input.value = "";
+    applyHelpSearch();
+  }
+
   function renderHelp() {
     const c = state.data.config;
     const summary = [
@@ -2732,13 +3571,14 @@
       `spread ≤ ${fmtPct(c.max_spread_pct, 2, false)}`,
       `deslizamiento de compra ≤ ${fmtPct(c.max_slippage_pct, 2, false)}`,
       `riesgo nominal ${fmtPct(c.risk_per_trade_pct, 2, false)} (real ≤ tope × stop)`,
+      `exposición total ≤ ${c.max_portfolio_exposure_pct > 0 ? fmtPct(c.max_portfolio_exposure_pct, 2, false) : "sin límite"}`,
+      `concentración base ≤ ${c.max_base_concentration_pct > 0 ? fmtPct(c.max_base_concentration_pct, 2, false) : "sin límite"}`,
+      `concentración cotización ≤ ${c.max_quote_concentration_pct > 0 ? fmtPct(c.max_quote_concentration_pct, 2, false) : "sin límite"}`,
+      `correlación ≤ ${c.max_correlation > 0 ? fmtNum(c.max_correlation, 2, 2) : "sin límite"}`,
       `máx. ${c.max_open_positions} posiciones abiertas`,
       `${c.max_new_positions_per_scan} compra${c.max_new_positions_per_scan === 1 ? "" : "s"} por escaneo`,
       `comisión ${fmtPct(c.fee_pct, 2, false)} por lado`,
     ].join(" · ");
-    const summaryEl = $("#help-live-summary");
-    if (summaryEl) summaryEl.textContent = summary;
-
     const items = [
       ["Modo de ejecución activo", "TRADING_MODE / state/execution.json", c.mode === "live" ? "live · dinero real" : "paper · simulado"],
       ["Modo guardado para el próximo reinicio", "state/execution.json", c.saved_mode],
@@ -2777,8 +3617,17 @@
       ["Enfriamiento tras stop loss", "COOLDOWN_AFTER_STOP_MINUTES", c.cooldown_after_stop_minutes > 0 ? `${c.cooldown_after_stop_minutes} min` : "Desactivado"],
       ["Pérdida diaria máxima", "MAX_DAILY_LOSS_PCT", c.max_daily_loss_pct > 0 ? fmtPct(c.max_daily_loss_pct, 2, false) : "Desactivado"],
       ["Drawdown máximo", "MAX_DRAWDOWN_PCT", c.max_drawdown_pct > 0 ? fmtPct(c.max_drawdown_pct, 2, false) : "Desactivado"],
-      ["Mercados seleccionados", "Configuración → Mercados", `${data.bot.tracked_symbols} pares activos en ${(c.quote_assets || [c.quote_asset]).join(", ")}`],
+      ["Exposición total máxima", "MAX_PORTFOLIO_EXPOSURE_PCT", c.max_portfolio_exposure_pct > 0 ? fmtPct(c.max_portfolio_exposure_pct, 2, false) : "Desactivado"],
+      ["Concentración máxima por moneda base", "MAX_BASE_CONCENTRATION_PCT", c.max_base_concentration_pct > 0 ? fmtPct(c.max_base_concentration_pct, 2, false) : "Desactivado"],
+      ["Concentración máxima por cotización", "MAX_QUOTE_CONCENTRATION_PCT", c.max_quote_concentration_pct > 0 ? fmtPct(c.max_quote_concentration_pct, 2, false) : "Desactivado"],
+      ["Correlación máxima", "MAX_CORRELATION", c.max_correlation > 0 ? fmtNum(c.max_correlation, 2, 2) : "Desactivado"],
+      ["Mercados seleccionados", "Configuración → Mercados", `${state.data.bot.tracked_symbols} pares activos en ${(c.quote_assets || [c.quote_asset]).join(", ")}`],
     ];
+    const configKey = JSON.stringify([summary, items]);
+    if (state.helpConfigKey === configKey) return;
+    state.helpConfigKey = configKey;
+    const summaryEl = $("#help-live-summary");
+    if (summaryEl) summaryEl.textContent = summary;
     const grid = $("#help-active-config");
     if (grid) {
       grid.innerHTML = items.map(([label, key, value]) => `
@@ -2787,6 +3636,7 @@
           <strong>${esc(value)}</strong>
         </div>`).join("");
     }
+    if (state.helpSearch.trim()) applyHelpSearch();
   }
 
   // ---------- Aprendizaje ----------
@@ -3121,6 +3971,182 @@
     }
   }
 
+  function learningCurvePoints(cand) {
+    const raw = cand && Array.isArray(cand.equity_curve) ? cand.equity_curve : [];
+    const points = [];
+    raw.forEach((p, idx) => {
+      if (!p || typeof p !== "object") return;
+      const y = isNum(p.return_pct) ? p.return_pct : null;
+      if (y === null) return;
+      const parsed = p.ts ? new Date(p.ts).getTime() : NaN;
+      const t = Number.isFinite(parsed) ? parsed : null;
+      points.push({ y, t, label: t !== null ? fmtShortDate(p.ts) : `Punto ${idx + 1}` });
+    });
+    return points;
+  }
+
+  function learningCurveSvg(series, height = 250) {
+    const validSeries = (series || []).filter((s) => s.points.length >= 2);
+    if (!validSeries.length) return "";
+    const width = 860, padL = 64, padR = 28, padT = 28, padB = 38;
+    const plotW = width - padL - padR;
+    const plotH = height - padT - padB;
+    const allY = validSeries.flatMap((s) => s.points.map((p) => p.y));
+    if (!allY.length) return "";
+    const domain = chartValueDomain(allY, { includeZero: true, padRatio: 0.16, minSpan: 0.5 });
+    const minY = domain.min;
+    const maxY = domain.max;
+    const yAt = (value) => padT + ((maxY - value) / (maxY - minY)) * plotH;
+    const allHaveTime = validSeries.every((s) => s.points.every((p) => Number.isFinite(p.t)));
+    let tMin = Infinity, tMax = -Infinity;
+    if (allHaveTime) {
+      for (const s of validSeries) {
+        for (const p of s.points) {
+          if (p.t < tMin) tMin = p.t;
+          if (p.t > tMax) tMax = p.t;
+        }
+      }
+      if (!(tMax > tMin)) tMax = tMin + 1;
+    }
+    const maxLen = Math.max(...validSeries.map((s) => s.points.length));
+    const mapped = validSeries.map((s) => ({
+      ...s,
+      mapped: s.points.map((p, index) => {
+        const rawX = allHaveTime
+          ? (p.t - tMin) / Math.max(1, tMax - tMin)
+          : maxLen > 1 ? index / (maxLen - 1) : 0;
+        const nx = Math.max(0, Math.min(1, rawX));
+        return { ...p, nx, sx: padL + nx * plotW, sy: yAt(p.y) };
+      }),
+    }));
+    const { ticks, step } = chartTicks(minY, maxY, 4);
+    const grid = [];
+    for (const tick of ticks) {
+      const yy = yAt(tick).toFixed(1);
+      grid.push(`<line class="chart-grid-line" x1="${padL}" x2="${width - padR}" y1="${yy}" y2="${yy}"/>`);
+      grid.push(`<text class="chart-axis-label" x="${padL - 10}" y="${(Number(yy) + 4).toFixed(1)}" text-anchor="end">${esc(chartAxisNumber(tick, step, " %"))}</text>`);
+    }
+    grid.push(`<line class="chart-zero-line" x1="${padL}" x2="${width - padR}" y1="${yAt(0).toFixed(1)}" y2="${yAt(0).toFixed(1)}"/>`);
+    const xTicks = [];
+    if (allHaveTime) {
+      for (let i = 0; i <= 4; i++) {
+        const ratio = i / 4;
+        const t = tMin + ratio * (tMax - tMin);
+        const xx = padL + ratio * plotW;
+        const anchor = i === 0 ? "start" : i === 4 ? "end" : "middle";
+        xTicks.push(`<text class="learning-curve-axis" x="${xx.toFixed(1)}" y="${height - 12}" text-anchor="${anchor}">${esc(chartTimeLabel(t, tMax - tMin))}</text>`);
+      }
+    } else {
+      [
+        [0, "Inicio", "start"],
+        [0.5, `Punto ${Math.max(1, Math.round(maxLen / 2))}`, "middle"],
+        [1, "Fin", "end"],
+      ].forEach(([ratio, label, anchor]) => {
+        xTicks.push(`<text class="learning-curve-axis" x="${(padL + ratio * plotW).toFixed(1)}" y="${height - 12}" text-anchor="${anchor}">${esc(label)}</text>`);
+      });
+    }
+    const lines = mapped.map((s) => {
+      const cls = s.cls || "best";
+      const d = s.mapped.map((p, index) => `${index === 0 ? "M" : "L"}${p.sx.toFixed(2)},${p.sy.toFixed(2)}`).join(" ");
+      const last = s.mapped[s.mapped.length - 1];
+      return `<path class="learning-curve-line ${esc(cls)}" d="${d}" fill="none" pointer-events="none"/>
+        <circle class="learning-curve-dot ${esc(cls)}" cx="${last.sx.toFixed(2)}" cy="${last.sy.toFixed(2)}" r="3.6"/>`;
+    }).join("");
+    const rawStops = [];
+    for (const s of mapped) for (const p of s.mapped) rawStops.push(p.nx);
+    rawStops.sort((a, b) => a - b);
+    const uniqueX = [];
+    for (const nx of rawStops) {
+      if (!uniqueX.length || Math.abs(nx - uniqueX[uniqueX.length - 1]) > 0.002) uniqueX.push(nx);
+    }
+    const stops = uniqueX.map((nx) => {
+      const sx = padL + nx * plotW;
+      const values = mapped.map((s) => {
+        let best = 0, bestDist = Infinity;
+        s.mapped.forEach((p, index) => {
+          const dist = Math.abs(p.nx - nx);
+          if (dist < bestDist) { bestDist = dist; best = index; }
+        });
+        const point = s.mapped[best];
+        return {
+          cls: s.cls || "best",
+          label: s.label,
+          value: point.y,
+          sx: Number(point.sx.toFixed(2)),
+          sy: Number(point.sy.toFixed(2)),
+        };
+      });
+      const label = allHaveTime
+        ? fmtShortDate(new Date(tMin + nx * (tMax - tMin)).toISOString())
+        : `Punto ${Math.round(nx * (maxLen - 1)) + 1}`;
+      return {
+        sx: Number(sx.toFixed(2)),
+        sy: values.length ? values[values.length - 1].sy : padT + plotH / 2,
+        label,
+        values,
+      };
+    });
+    const chartData = {
+      kind: "learning",
+      width,
+      height,
+      plotTop: padT,
+      plotBottom: padT + plotH,
+      stops,
+    };
+    const summary = validSeries.map((s) => `${s.label}, último ${fmtPct(s.points[s.points.length - 1].y, 2, true)}`).join("; ");
+    return `<div class="learning-curve-wrap">
+      <div class="chart-tooltip"></div>
+      <svg class="learning-curve-svg chart-svg" viewBox="0 0 ${width} ${height}" role="img" data-chart-kind="learning" data-chart="${esc(JSON.stringify(chartData))}" aria-label="Curvas de capital comparadas: ${esc(summary)}">
+        <title>Comparación de retorno acumulado (%)</title>
+        <desc>Retorno acumulado en porcentaje de la ventana. El control usa línea discontinua. Usa las flechas izquierda y derecha para recorrer los puntos.</desc>
+        <text class="chart-axis-title" x="${padL}" y="14">Retorno acumulado (%)</text>
+        ${grid.join("")}${xTicks.join("")}${lines}
+        <line class="chart-crosshair" visibility="hidden" x1="${padL}" x2="${padL}" y1="${padT}" y2="${padT + plotH}"/>
+        ${mapped.map((s, index) => `<circle class="learning-focus-dot ${esc(s.cls || "best")}" data-series="${index}" r="4.4" visibility="hidden" pointer-events="none"/>`).join("")}
+      </svg>
+    </div>`;
+  }
+
+  function learningCurveChartHtml(generations, bestForDisplay) {
+    const entries = [];
+    generations.forEach((g) => {
+      (Array.isArray(g.candidates) ? g.candidates : []).forEach((cand) => {
+        const points = learningCurvePoints(cand);
+        if (points.length >= 2) entries.push({ generation: g.generation, cand, points });
+      });
+    });
+    const head = `<div class="card-head">
+      <div>
+        <div class="eyebrow">Comparación visual</div>
+        <h2>Curvas de capital: mejor candidato frente al control</h2>
+        <p class="card-sub">Retorno acumulado (%) de la ventana; 0 % es el capital inicial. El control usa línea discontinua y es el perfil por defecto de la misma generación. Pasa el cursor o usa ← → sobre la gráfica para ver cada punto.</p>
+      </div>
+    </div>`;
+    if (!entries.length) {
+      return `<article class="card learning-curve-card">${head}<p class="learning-hint">Aún no hay curvas de capital en esta ejecución. Las nuevas ventanas guardan una curva reducida por candidato para compararlas aquí.</p></article>`;
+    }
+    let bestEntry = bestForDisplay ? entries.find((e) => e.cand.id === bestForDisplay.id) : null;
+    if (!bestEntry) {
+      const valid = entries.filter((e) => e.cand.valid !== false).sort((a, b) => (Number(b.cand.fitness) || 0) - (Number(a.cand.fitness) || 0));
+      bestEntry = valid[0] || entries[0];
+    }
+    const controls = entries.filter((e) => String(e.cand.label || "").startsWith("control default"));
+    const controlEntry = controls.find((e) => e.generation === bestEntry.generation)
+      || controls.sort((a, b) => Number(b.generation) - Number(a.generation))[0] || null;
+    const series = [];
+    if (controlEntry && controlEntry !== bestEntry) series.push({ label: `Control default · ${controlEntry.cand.id}`, cls: "control", points: controlEntry.points });
+    series.push({ label: `Mejor · ${bestEntry.cand.id}`, cls: "best", points: bestEntry.points });
+    const legend = series.map((s) => {
+      const finalY = s.points[s.points.length - 1].y;
+      return `<span class="learning-curve-legend-item"><i class="learning-curve-swatch ${esc(s.cls)}"></i>${esc(s.label)} <strong class="${pnlClass(finalY)}">${esc(fmtPct(finalY, 2, true))}</strong></span>`;
+    }).join("");
+    return `<article class="card learning-curve-card">${head}
+      <div class="learning-curve-legend">${legend}</div>
+      ${learningCurveSvg(series)}
+    </article>`;
+  }
+
   function renderLearning(force = false) {
     const container = $("#learning-content");
     if (!container) return;
@@ -3134,6 +4160,15 @@
       container.innerHTML = `<article class="card learning-empty">${emptyState("Cargando resultados del aprendizaje…", "Leyendo la carpeta learning/ del proyecto.", "activity")}</article>`;
       return;
     }
+    const signature = (() => {
+      try {
+        return JSON.stringify(state.learning);
+      } catch (_) {
+        return "";
+      }
+    })();
+    if (!force && signature && signature === state.learningRenderKey) return;
+    state.learningRenderKey = signature;
     const runs = Array.isArray(state.learning.runs) ? state.learning.runs : [];
     const launcherHtml = learningLauncherHtml();
     if (!runs.length) {
@@ -3270,6 +4305,10 @@
             </tr>`);
           if (open) {
             const entries = learningConfigEntries(cand.config, quote);
+            const curvePoints = learningCurvePoints(cand);
+            const curveHtml = curvePoints.length >= 2
+              ? `<div class="detail-section"><h4>Curva de capital</h4>${learningCurveSvg([{ label: cand.id, cls: "best", points: curvePoints }], 140)}</div>`
+              : "";
             rows.push(`
               <tr class="detail-row"><td colspan="10">
                 <div class="detail-box">
@@ -3279,6 +4318,7 @@
                       ${entries.map(([label2, value]) => `<div class="learning-config-item"><span>${esc(label2)}</span><strong>${esc(value)}</strong></div>`).join("")}
                     </div>
                   </div>
+                  ${curveHtml}
                 </div>
               </td></tr>`);
           }
@@ -3350,6 +4390,7 @@
       </div>
       <div class="kpi-grid">${kpiHtml}</div>
       <div class="learning-best-grid">${bestHtml}</div>
+      ${learningCurveChartHtml(generations, bestForDisplay)}
       <div class="section-head">
         <div>
           <h2>Generaciones</h2>
@@ -3363,6 +4404,7 @@
       </div>
       ${genHtml}
     `;
+    bindDataCharts(container);
   }
   async function fetchLearning(force = false) {
     if (state.learningFetching) return;
@@ -3472,12 +4514,80 @@
 
     const pauseBtn = $("#pause-btn");
     if (pauseBtn) pauseBtn.addEventListener("click", togglePause);
+    const emergencyBtn = $("#emergency-btn");
+    if (emergencyBtn) emergencyBtn.addEventListener("click", triggerEmergency);
 
     $("#refresh-btn").addEventListener("click", () => fetchData(true));
     $("#theme-btn").addEventListener("click", toggleTheme);
 
     $("#export-btn").addEventListener("click", exportSnapshot);
     $("#export-trades").addEventListener("click", exportTradesCsv);
+
+    const marketSearch = $("#market-search");
+    if (marketSearch) {
+      const onMarketSearch = (event) => {
+        const value = event.target.value;
+        if (state.marketSearch === value) return;
+        state.marketSearch = value;
+        renderMarketRows();
+      };
+      marketSearch.addEventListener("input", onMarketSearch);
+      marketSearch.addEventListener("search", onMarketSearch);
+    }
+    const marketQuotes = $("#market-quote-filter");
+    if (marketQuotes) {
+      marketQuotes.addEventListener("click", (event) => {
+        const btn = event.target.closest("[data-market-quote]");
+        if (btn) setMarketQuote(btn.dataset.marketQuote);
+      });
+    }
+    const marketClear = $("#market-clear");
+    if (marketClear) marketClear.addEventListener("click", clearMarketFilters);
+
+    const tradesSearch = $("#trades-search");
+    if (tradesSearch) {
+      const onTradesSearch = (event) => {
+        const value = event.target.value;
+        if (state.tradesSearch === value) return;
+        state.tradesSearch = value;
+        renderTradeRows();
+      };
+      tradesSearch.addEventListener("input", onTradesSearch);
+      tradesSearch.addEventListener("search", onTradesSearch);
+    }
+    const tradeQuotes = $("#trades-quote-filter");
+    if (tradeQuotes) {
+      tradeQuotes.addEventListener("click", (event) => {
+        const btn = event.target.closest("[data-trade-quote]");
+        if (btn) setTradeQuote(btn.dataset.tradeQuote);
+      });
+    }
+    const tradeResults = $("#trades-result-filter");
+    if (tradeResults) {
+      tradeResults.addEventListener("click", (event) => {
+        const btn = event.target.closest("[data-trade-result]");
+        if (!btn) return;
+        state.tradesResult = btn.dataset.tradeResult;
+        markFilterChips("trades-result-filter", "trade-result", state.tradesResult);
+        renderTradeRows();
+      });
+    }
+    const tradeReason = $("#trades-reason");
+    if (tradeReason) {
+      tradeReason.addEventListener("change", (event) => {
+        state.tradesReason = event.target.value;
+        renderTradeRows();
+      });
+    }
+    const tradePeriod = $("#trades-period");
+    if (tradePeriod) {
+      tradePeriod.addEventListener("change", (event) => {
+        state.tradesPeriod = event.target.value;
+        renderTradeRows();
+      });
+    }
+    const tradesClear = $("#trades-clear");
+    if (tradesClear) tradesClear.addEventListener("click", clearTradeFilters);
 
     $("#chart-range").addEventListener("click", (event) => {
       const btn = event.target.closest("button[data-range]");
@@ -3496,9 +4606,19 @@
       if (state.data) renderMarket();
     });
     $("#market-body").addEventListener("keydown", (event) => {
-      if (event.key !== "Enter" && event.key !== " ") return;
       const row = event.target.closest("tr.expandable");
       if (!row) return;
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        const rows = $$("tr.expandable", $("#market-body"));
+        const idx = rows.indexOf(row);
+        const next = rows[idx + (event.key === "ArrowDown" ? 1 : -1)];
+        if (next) {
+          event.preventDefault();
+          next.focus();
+        }
+        return;
+      }
+      if (event.key !== "Enter" && event.key !== " ") return;
       event.preventDefault();
       row.click();
     });
@@ -3512,9 +4632,19 @@
       if (state.data) renderTrades();
     });
     $("#trades-body").addEventListener("keydown", (event) => {
-      if (event.key !== "Enter" && event.key !== " ") return;
       const row = event.target.closest("tr.expandable");
       if (!row) return;
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        const rows = $$("tr.expandable", $("#trades-body"));
+        const idx = rows.indexOf(row);
+        const next = rows[idx + (event.key === "ArrowDown" ? 1 : -1)];
+        if (next) {
+          event.preventDefault();
+          next.focus();
+        }
+        return;
+      }
+      if (event.key !== "Enter" && event.key !== " ") return;
       event.preventDefault();
       row.click();
     });
@@ -3624,11 +4754,29 @@
 
     const viewConfig = $("#view-config");
     if (viewConfig) {
+      const configTabs = $(".config-tabs", viewConfig);
+      if (configTabs) {
+        configTabs.addEventListener("keydown", (event) => {
+          const tab = event.target.closest("[data-config-tab]");
+          if (!tab) return;
+          const tabs = $$("[data-config-tab]", configTabs);
+          const idx = tabs.indexOf(tab);
+          let next = null;
+          if (event.key === "ArrowRight") next = tabs[(idx + 1) % tabs.length];
+          else if (event.key === "ArrowLeft") next = tabs[(idx - 1 + tabs.length) % tabs.length];
+          else if (event.key === "Home") next = tabs[0];
+          else if (event.key === "End") next = tabs[tabs.length - 1];
+          if (!next) return;
+          event.preventDefault();
+          next.focus();
+          setConfigTab(next.dataset.configTab);
+        });
+      }
       viewConfig.addEventListener("input", (event) => {
-        if (event.target.matches("[data-config-field]")) syncConfigDraftFromForm();
+        if (event.target.matches("[data-config-field]")) syncConfigDirtyState();
       });
       viewConfig.addEventListener("change", (event) => {
-        if (event.target.matches("[data-config-field]")) syncConfigDraftFromForm();
+        if (event.target.matches("[data-config-field]")) syncConfigDirtyState();
       });
       viewConfig.addEventListener("click", (event) => {
         const tabBtn = event.target.closest("[data-config-tab]");
@@ -3657,8 +4805,8 @@
         }
         if (event.target.closest("[data-config-discard]")) {
           if (state.configSaving || !state.configDirty) return;
-          state.configDraft = null;
           state.configDirty = false;
+          state.configDirtyCount = 0;
           state.configError = "";
           renderConfig(true);
           showToast("Cambios descartados");
@@ -3683,6 +4831,33 @@
         }
       });
     }
+
+    const helpSearchInput = $("#help-search");
+    if (helpSearchInput) {
+      const onHelpSearch = (event) => {
+        const value = event.target.value;
+        if (state.helpSearch === value) return;
+        state.helpSearch = value;
+        applyHelpSearch();
+      };
+      helpSearchInput.addEventListener("input", onHelpSearch);
+      helpSearchInput.addEventListener("search", onHelpSearch);
+      helpSearchInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          stepHelpHit(event.shiftKey ? -1 : 1);
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          clearHelpSearch();
+        }
+      });
+    }
+    const helpPrev = $("#help-search-prev");
+    if (helpPrev) helpPrev.addEventListener("click", () => stepHelpHit(-1));
+    const helpNext = $("#help-search-next");
+    if (helpNext) helpNext.addEventListener("click", () => stepHelpHit(1));
+    const helpClear = $("#help-search-clear");
+    if (helpClear) helpClear.addEventListener("click", clearHelpSearch);
 
     const liveContainer = $("#live-config");
     const markLiveDirty = (event) => {
@@ -3799,6 +4974,7 @@
   function start() {
     initTheme();
     initEvents();
+    syncConfigGuide();
     fetchData();
     setInterval(() => {
       if (!document.hidden) fetchData();

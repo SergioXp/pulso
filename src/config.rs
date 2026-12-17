@@ -81,6 +81,11 @@ pub struct Config {
     pub cooldown_after_stop_minutes: u32,
     pub max_daily_loss_pct: f64,
     pub max_drawdown_pct: f64,
+    // Límites de cartera (0 desactiva cada límite; correlación 0 también desactiva)
+    pub max_portfolio_exposure_pct: f64,
+    pub max_base_concentration_pct: f64,
+    pub max_quote_concentration_pct: f64,
+    pub max_correlation: f64,
 
     // Modo papel
     pub paper_starting_quote: f64,
@@ -113,7 +118,7 @@ impl Default for Config {
             heartbeat_interval_secs: 60,
             reconcile_interval_secs: 60,
             min_quote_volume: 10_000.0,
-            max_candidates: 12,
+            max_candidates: 20,
             excluded_symbols: HashSet::new(),
             excluded_bases: parse_csv_set(DEFAULT_EXCLUDED_BASES),
             analysis_interval: "1h".to_string(),
@@ -142,6 +147,10 @@ impl Default for Config {
             cooldown_after_stop_minutes: 60,
             max_daily_loss_pct: 3.0,
             max_drawdown_pct: 10.0,
+            max_portfolio_exposure_pct: 80.0,
+            max_base_concentration_pct: 40.0,
+            max_quote_concentration_pct: 80.0,
+            max_correlation: 0.85,
             paper_starting_quote: 1000.0,
             paper_starting_quotes: BTreeMap::new(),
             paper_fee_pct: 0.05,
@@ -257,6 +266,19 @@ impl Config {
             )?,
             max_daily_loss_pct: parse_env("MAX_DAILY_LOSS_PCT", defaults.max_daily_loss_pct)?,
             max_drawdown_pct: parse_env("MAX_DRAWDOWN_PCT", defaults.max_drawdown_pct)?,
+            max_portfolio_exposure_pct: parse_env(
+                "MAX_PORTFOLIO_EXPOSURE_PCT",
+                defaults.max_portfolio_exposure_pct,
+            )?,
+            max_base_concentration_pct: parse_env(
+                "MAX_BASE_CONCENTRATION_PCT",
+                defaults.max_base_concentration_pct,
+            )?,
+            max_quote_concentration_pct: parse_env(
+                "MAX_QUOTE_CONCENTRATION_PCT",
+                defaults.max_quote_concentration_pct,
+            )?,
+            max_correlation: parse_env("MAX_CORRELATION", defaults.max_correlation)?,
 
             paper_starting_quote: parse_env("PAPER_STARTING_QUOTE", defaults.paper_starting_quote)?,
             paper_starting_quotes: defaults.paper_starting_quotes,
@@ -452,6 +474,18 @@ impl Config {
         if !(0.0..=100.0).contains(&self.max_drawdown_pct) {
             bail!("MAX_DRAWDOWN_PCT debe estar entre 0 y 100 (0 lo desactiva).");
         }
+        if !(0.0..=100.0).contains(&self.max_portfolio_exposure_pct) {
+            bail!("MAX_PORTFOLIO_EXPOSURE_PCT debe estar entre 0 y 100 (0 lo desactiva).");
+        }
+        if !(0.0..=100.0).contains(&self.max_base_concentration_pct) {
+            bail!("MAX_BASE_CONCENTRATION_PCT debe estar entre 0 y 100 (0 lo desactiva).");
+        }
+        if !(0.0..=100.0).contains(&self.max_quote_concentration_pct) {
+            bail!("MAX_QUOTE_CONCENTRATION_PCT debe estar entre 0 y 100 (0 lo desactiva).");
+        }
+        if !(0.0..=1.0).contains(&self.max_correlation) {
+            bail!("MAX_CORRELATION debe estar entre 0 y 1 (0 lo desactiva).");
+        }
         if !self.paper_starting_quote.is_finite()
             || self.paper_starting_quote <= 0.0
             || self.paper_starting_quote > 1_000_000_000_000.0
@@ -507,6 +541,19 @@ impl Config {
             ("BREAKEVEN_AT_R", self.breakeven_at_r),
             ("MAX_DAILY_LOSS_PCT", self.max_daily_loss_pct),
             ("MAX_DRAWDOWN_PCT", self.max_drawdown_pct),
+            (
+                "MAX_PORTFOLIO_EXPOSURE_PCT",
+                self.max_portfolio_exposure_pct,
+            ),
+            (
+                "MAX_BASE_CONCENTRATION_PCT",
+                self.max_base_concentration_pct,
+            ),
+            (
+                "MAX_QUOTE_CONCENTRATION_PCT",
+                self.max_quote_concentration_pct,
+            ),
+            ("MAX_CORRELATION", self.max_correlation),
             ("PAPER_STARTING_QUOTE", self.paper_starting_quote),
             ("PAPER_FEE_PCT", self.paper_fee_pct),
             ("LIVE_FEE_PCT", self.live_fee_pct),
@@ -541,6 +588,22 @@ fn default_max_daily_loss_pct() -> f64 {
 
 fn default_max_drawdown_pct() -> f64 {
     10.0
+}
+
+fn default_max_portfolio_exposure_pct() -> f64 {
+    80.0
+}
+
+fn default_max_base_concentration_pct() -> f64 {
+    40.0
+}
+
+fn default_max_quote_concentration_pct() -> f64 {
+    80.0
+}
+
+fn default_max_correlation() -> f64 {
+    0.85
 }
 
 /// Selección de mercados de un exchange: por cada cotización, todas las bases o solo algunas.
@@ -780,6 +843,14 @@ pub struct RuntimeConfig {
     pub max_daily_loss_pct: f64,
     #[serde(default = "default_max_drawdown_pct")]
     pub max_drawdown_pct: f64,
+    #[serde(default = "default_max_portfolio_exposure_pct")]
+    pub max_portfolio_exposure_pct: f64,
+    #[serde(default = "default_max_base_concentration_pct")]
+    pub max_base_concentration_pct: f64,
+    #[serde(default = "default_max_quote_concentration_pct")]
+    pub max_quote_concentration_pct: f64,
+    #[serde(default = "default_max_correlation")]
+    pub max_correlation: f64,
 }
 
 impl Default for RuntimeConfig {
@@ -823,6 +894,10 @@ impl RuntimeConfig {
             cooldown_after_stop_minutes: cfg.cooldown_after_stop_minutes,
             max_daily_loss_pct: cfg.max_daily_loss_pct,
             max_drawdown_pct: cfg.max_drawdown_pct,
+            max_portfolio_exposure_pct: cfg.max_portfolio_exposure_pct,
+            max_base_concentration_pct: cfg.max_base_concentration_pct,
+            max_quote_concentration_pct: cfg.max_quote_concentration_pct,
+            max_correlation: cfg.max_correlation,
         }
     }
 
@@ -868,6 +943,10 @@ impl RuntimeConfig {
         cfg.cooldown_after_stop_minutes = normalized.cooldown_after_stop_minutes;
         cfg.max_daily_loss_pct = normalized.max_daily_loss_pct;
         cfg.max_drawdown_pct = normalized.max_drawdown_pct;
+        cfg.max_portfolio_exposure_pct = normalized.max_portfolio_exposure_pct;
+        cfg.max_base_concentration_pct = normalized.max_base_concentration_pct;
+        cfg.max_quote_concentration_pct = normalized.max_quote_concentration_pct;
+        cfg.max_correlation = normalized.max_correlation;
     }
 
     pub fn preset(preset: ConfigPreset) -> Self {
@@ -896,10 +975,14 @@ impl RuntimeConfig {
                 rt.cooldown_after_stop_minutes = 120;
                 rt.max_daily_loss_pct = 1.5;
                 rt.max_drawdown_pct = 6.0;
+                rt.max_portfolio_exposure_pct = 50.0;
+                rt.max_base_concentration_pct = 25.0;
+                rt.max_quote_concentration_pct = 50.0;
+                rt.max_correlation = 0.75;
             }
             ConfigPreset::HighRisk => {
                 rt.min_quote_volume = 5_000.0;
-                rt.max_candidates = 15;
+                rt.max_candidates = 25;
                 rt.min_score = 55.0;
                 rt.min_rsi = 40.0;
                 rt.max_rsi = 75.0;
@@ -920,6 +1003,10 @@ impl RuntimeConfig {
                 rt.cooldown_after_stop_minutes = 30;
                 rt.max_daily_loss_pct = 6.0;
                 rt.max_drawdown_pct = 20.0;
+                rt.max_portfolio_exposure_pct = 100.0;
+                rt.max_base_concentration_pct = 60.0;
+                rt.max_quote_concentration_pct = 100.0;
+                rt.max_correlation = 0.95;
             }
         }
         rt.normalized()
@@ -1405,6 +1492,8 @@ mod tests {
         assert!(default.min_score > high.min_score);
         assert!(low.max_open_positions < default.max_open_positions);
         assert!(default.max_open_positions < high.max_open_positions);
+        assert!(low.max_candidates < default.max_candidates);
+        assert!(default.max_candidates < high.max_candidates);
         assert!(low.require_uptrend);
         assert!(!high.require_uptrend);
         assert!(low.max_spread_pct < default.max_spread_pct);
@@ -1527,7 +1616,7 @@ mod tests {
         assert_eq!(detail, "edición manual");
 
         let both: ConfigUpdateRequest = serde_json::from_str(
-            r#"{"preset":"default","values":{"scan_interval_secs":300,"sell_check_interval_secs":10,"heartbeat_interval_secs":60,"min_quote_volume":10000.0,"max_candidates":12,"analysis_interval":"1h","analysis_candles":100,"min_score":65.0,"min_rsi":45.0,"max_rsi":70.0,"min_volume_ratio":1.0,"min_atr_pct":0.5,"max_atr_pct":6.0,"max_spread_pct":0.5,"max_slippage_pct":0.4,"require_uptrend":true,"max_open_positions":3,"max_new_positions_per_scan":1,"risk_per_trade_pct":1.0,"max_position_pct":25.0,"min_order_quote":10.0,"buy_buffer_pct":0.5,"stop_atr_multiplier":2.0,"min_stop_pct":1.5,"max_stop_pct":6.0,"risk_reward_ratio":2.0,"trailing_stop_pct":2.0,"breakeven_at_r":1.0}}"#,
+            r#"{"preset":"default","values":{"scan_interval_secs":300,"sell_check_interval_secs":10,"heartbeat_interval_secs":60,"min_quote_volume":10000.0,"max_candidates":20,"analysis_interval":"1h","analysis_candles":100,"min_score":65.0,"min_rsi":45.0,"max_rsi":70.0,"min_volume_ratio":1.0,"min_atr_pct":0.5,"max_atr_pct":6.0,"max_spread_pct":0.5,"max_slippage_pct":0.4,"require_uptrend":true,"max_open_positions":3,"max_new_positions_per_scan":1,"risk_per_trade_pct":1.0,"max_position_pct":25.0,"min_order_quote":10.0,"buy_buffer_pct":0.5,"stop_atr_multiplier":2.0,"min_stop_pct":1.5,"max_stop_pct":6.0,"risk_reward_ratio":2.0,"trailing_stop_pct":2.0,"breakeven_at_r":1.0}}"#,
         )
         .unwrap();
         assert!(both.resolve(&current).is_err());

@@ -14,7 +14,8 @@ use uuid::Uuid;
 use super::LiveBroker;
 use crate::config::LiveCredentials;
 use crate::exchange::{
-    BookLevel, Broker, BuyLimits, ExchangeError, ExchangeInfo, MarketData, OrderBook, SymbolRules,
+    BookLevel, Broker, BuyLimits, ExchangeError, ExchangeInfo, MarketData, OrderBook,
+    ProtectionStatus, SymbolRules,
 };
 use crate::metrics::ApiMetrics;
 
@@ -700,4 +701,155 @@ async fn fees_in_quote_and_base_are_normalized_on_buy_and_sell() {
         })
         .collect();
     assert_eq!(sides, vec!["buy", "buy", "sell", "sell"]);
+}
+
+#[tokio::test]
+async fn stop_loss_order_uses_bitvavo_trigger_fields_and_can_be_cancelled() {
+    let server = MockServer::start().await;
+    server.push_submit(200, order_status_json("stop-1", "awaitingTrigger"));
+    server.push_cancel(200, json!({ "orderId": "stop-1" }).to_string());
+    let broker = test_broker(&server, 2);
+    let client_id = new_client_id();
+
+    let order = broker
+        .place_stop_loss("ABC-USDC", "2", "45.00", &client_id)
+        .await
+        .expect("stop loss nativo");
+    assert_eq!(order.order_id, "stop-1");
+    assert_eq!(order.status, "awaitingTrigger");
+    broker
+        .cancel_stop_loss("ABC-USDC", "stop-1")
+        .await
+        .expect("cancelar stop loss nativo");
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|request| request.signature_ok));
+    assert_eq!(requests[0].method, "POST");
+    assert_eq!(requests[0].target, "/v2/order");
+    let sent: Value = serde_json::from_str(&requests[0].body).expect("JSON de protección");
+    assert_eq!(sent["market"], "ABC-USDC");
+    assert_eq!(sent["side"], "sell");
+    assert_eq!(sent["orderType"], "stopLoss");
+    assert_eq!(sent["amount"], "2");
+    assert_eq!(sent["triggerAmount"], "45.00");
+    assert_eq!(sent["triggerType"], "price");
+    assert_eq!(sent["triggerReference"], "bestBid");
+    assert_eq!(sent["operatorId"], OPERATOR_ID);
+    assert_eq!(sent["clientOrderId"], client_id);
+    assert_eq!(sent["responseRequired"], true);
+    assert_eq!(requests[1].method, "DELETE");
+    assert_eq!(
+        requests[1].target,
+        "/v2/order?market=ABC-USDC&orderId=stop-1&operatorId=77"
+    );
+}
+
+#[tokio::test]
+async fn stop_loss_recovers_from_uncertain_error_by_client_order_id() {
+    let server = MockServer::start().await;
+    server.push_submit(500, r#"{"errorCode":109,"error":"temporary failure"}"#);
+    server.push_order_by_client_id(200, order_status_json("stop-recovered", "awaitingTrigger"));
+    let broker = test_broker(&server, 2);
+    let client_id = new_client_id();
+
+    let order = broker
+        .place_stop_loss("ABC-USDC", "2", "45.00", &client_id)
+        .await
+        .expect("protección reconciliada");
+    assert_eq!(order.order_id, "stop-recovered");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1].target,
+        format!("/v2/order?market=ABC-USDC&clientOrderId={client_id}")
+    );
+}
+
+#[tokio::test]
+async fn protection_status_reports_filled_open_and_inactive_native_stop() {
+    let server = MockServer::start().await;
+    server.push_order_by_id(
+        200,
+        filled_order_json("stop-filled", "2", "179.8", &[("0.4495", "USDC")]),
+    );
+    server.push_order_by_id(200, order_status_json("stop-open", "awaitingTrigger"));
+    server.push_order_by_id(200, order_status_json("stop-canceled", "canceled"));
+    let broker = test_broker(&server, 2);
+
+    let filled = broker
+        .protection_status("ABC-USDC", "stop-filled", 90.0)
+        .await
+        .expect("estado ejecutado");
+    let ProtectionStatus::Filled(fill) = filled else {
+        panic!("debe devolver el fill real de la orden stopLoss");
+    };
+    assert_eq!(fill.order_id, "stop-filled");
+    assert!((fill.executed_qty - 2.0).abs() < 1e-12);
+    assert!((fill.avg_price - 89.9).abs() < 1e-9);
+    assert!((fill.quote_qty - 179.8).abs() < 1e-12);
+    assert!((fill.fee_quote - 0.4495).abs() < 1e-12);
+    assert!(fill.slippage_pct > 0.0, "referencia 90 frente a 89,9");
+
+    let open = broker
+        .protection_status("ABC-USDC", "stop-open", 90.0)
+        .await
+        .expect("estado abierto");
+    assert!(matches!(open, ProtectionStatus::Open));
+    let inactive = broker
+        .protection_status("ABC-USDC", "stop-canceled", 90.0)
+        .await
+        .expect("estado inactivo");
+    assert!(matches!(inactive, ProtectionStatus::Inactive));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(requests
+        .iter()
+        .all(|request| request.method == "GET" && request.target.contains("/v2/order")));
+    assert!(requests[0].target.contains("orderId=stop-filled"));
+}
+
+#[tokio::test]
+async fn broker_reports_http_timeout_as_exchange_error() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener lento");
+    let addr = listener.local_addr().expect("dirección");
+    let hold = tokio::spawn(async move {
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let _socket = socket;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            });
+        }
+    });
+    let market: Arc<dyn MarketData> = Arc::new(MockMarket {
+        book: OrderBook {
+            bids: Vec::new(),
+            asks: Vec::new(),
+        },
+    });
+    let broker = LiveBroker::new(
+        format!("http://{addr}/v2"),
+        LiveCredentials {
+            api_key: TEST_KEY.to_string(),
+            api_secret: TEST_SECRET.to_string(),
+            operator_id: OPERATOR_ID,
+        },
+        "USDC".to_string(),
+        market,
+        test_rules(),
+        ApiMetrics::new(),
+    )
+    .expect("broker")
+    .with_request_timeout(Duration::from_millis(60));
+    let error = broker
+        .balances()
+        .await
+        .expect_err("el timeout debe devolver error");
+    assert!(matches!(error, ExchangeError::Http(_)), "error={error:?}");
+    hold.abort();
 }

@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::config::{Config, SharedConfig};
 use crate::domain::{ExitReason, Fill, Position, TradingMode};
 use crate::events::{Agent, Event, EventBus, EventLevel};
-use crate::exchange::{Broker, ExchangeInfo, MarketData, SymbolRules};
+use crate::exchange::{Broker, ExchangeInfo, MarketData, ProtectionStatus, SymbolRules};
 use crate::risk::RiskHandle;
 use crate::store::{PositionStore, RemoveResult};
 
@@ -129,6 +129,7 @@ impl SellMonitorAgent {
         let mut last_tick: Option<Instant> = None;
         let mut last_heartbeat: Option<Instant> = None;
         let mut sell_failures: HashMap<String, u32> = HashMap::new();
+        let mut protection_failures: HashMap<String, u32> = HashMap::new();
         let mut manual_open = true;
 
         loop {
@@ -153,8 +154,13 @@ impl SellMonitorAgent {
                     }
                     last_tick = Some(Instant::now());
                     // Un tick completo (incluida una venta en curso) termina antes de salir.
-                    self.tick(&cfg, &mut last_heartbeat, &mut sell_failures)
-                        .await;
+                    self.tick(
+                        &cfg,
+                        &mut last_heartbeat,
+                        &mut sell_failures,
+                        &mut protection_failures,
+                    )
+                    .await;
                 }
             }
         }
@@ -165,6 +171,7 @@ impl SellMonitorAgent {
         cfg: &Config,
         last_heartbeat: &mut Option<Instant>,
         sell_failures: &mut HashMap<String, u32>,
+        protection_failures: &mut HashMap<String, u32>,
     ) {
         let positions = self.store.snapshot().await;
 
@@ -188,6 +195,7 @@ impl SellMonitorAgent {
 
         if positions.is_empty() {
             sell_failures.clear();
+            protection_failures.clear();
             return;
         }
 
@@ -273,8 +281,45 @@ impl SellMonitorAgent {
             }
 
             self.maybe_update_trailing(&position, bid).await;
+            if cfg.trading_mode == TradingMode::Live {
+                if let Some(rule) = self.rules.get(&position.symbol) {
+                    let fresh = self
+                        .store
+                        .snapshot()
+                        .await
+                        .into_iter()
+                        .find(|candidate| candidate.symbol == position.symbol);
+                    if let Some(fresh) = fresh {
+                        match self.ensure_native_protection(cfg, &fresh, rule).await {
+                            Ok(()) => {
+                                protection_failures.remove(&position.symbol);
+                            }
+                            Err(error) => {
+                                let attempts = protection_failures
+                                    .entry(position.symbol.clone())
+                                    .or_insert(0);
+                                *attempts += 1;
+                                if *attempts <= 3 || attempts.is_multiple_of(10) {
+                                    self.bus.emit(
+                                        Agent::SellMonitor,
+                                        EventLevel::Warn,
+                                        Event::AgentError {
+                                            context: format!(
+                                                "protección nativa stopLoss de {} (intento {})",
+                                                position.symbol, *attempts
+                                            ),
+                                            error,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         sell_failures.retain(|symbol, _| active_symbols.contains(symbol));
+        protection_failures.retain(|symbol, _| active_symbols.contains(symbol));
     }
 
     /// Saldo libre de todas las cotizaciones relevantes (habilitadas y moneda de valoración).
@@ -296,6 +341,136 @@ impl SellMonitorAgent {
             })
             .filter(|(_, amount)| amount.is_finite())
             .collect()
+    }
+
+    /// Mantiene una orden stopLoss nativa en modo live: la coloca si falta y la recrea
+    /// cuando el trailing sube el stop. Si falla, el bot sigue vigilando la posición.
+    async fn ensure_native_protection(
+        &self,
+        cfg: &Config,
+        position: &Position,
+        rule: &SymbolRules,
+    ) -> Result<(), String> {
+        if cfg.trading_mode != TradingMode::Live {
+            return Ok(());
+        }
+        let desired_stop = rule.round_price(position.stop_loss);
+        if desired_stop <= 0.0 {
+            return Err("stop de protección inválido".to_string());
+        }
+        if let Some(order_id) = position.protection_order_id.as_deref() {
+            let price_matches = position
+                .protection_price
+                .map(|saved| (saved - desired_stop).abs() <= desired_stop.abs() * 1e-9 + 1e-12)
+                .unwrap_or(false);
+            if price_matches && !order_id.trim().is_empty() {
+                return Ok(());
+            }
+            self.cancel_native_protection(cfg, position).await?;
+        }
+        self.place_native_protection(&position.symbol, position.quantity, desired_stop, rule)
+            .await
+    }
+
+    async fn cancel_native_protection(
+        &self,
+        cfg: &Config,
+        position: &Position,
+    ) -> Result<(), String> {
+        if cfg.trading_mode != TradingMode::Live {
+            return Ok(());
+        }
+        let Some(order_id) = position.protection_order_id.as_deref() else {
+            return Ok(());
+        };
+        if order_id.trim().is_empty() {
+            return Ok(());
+        }
+        self.broker
+            .cancel_stop_loss(&position.symbol, order_id)
+            .await
+            .map_err(|error| {
+                format!(
+                    "no se pudo cancelar la protección nativa {order_id} de {}: {error}",
+                    position.symbol
+                )
+            })?;
+        if let Err(error) = self.store.clear_protection(&position.symbol).await {
+            self.bus.emit(
+                Agent::SellMonitor,
+                EventLevel::Error,
+                Event::AgentError {
+                    context: format!(
+                        "ventas: borrar protección nativa de {} en {}",
+                        position.symbol,
+                        self.store.path().display()
+                    ),
+                    error,
+                },
+            );
+        }
+        self.bus.emit(
+            Agent::SellMonitor,
+            EventLevel::Info,
+            Event::ProtectionOrder {
+                symbol: position.symbol.clone(),
+                order_id: order_id.to_string(),
+                stop_price: position.protection_price.unwrap_or(position.stop_loss),
+                quantity: position.quantity,
+                status: "cancelada".to_string(),
+            },
+        );
+        Ok(())
+    }
+
+    async fn place_native_protection(
+        &self,
+        symbol: &str,
+        quantity: f64,
+        stop_price: f64,
+        rule: &SymbolRules,
+    ) -> Result<(), String> {
+        let qty = rule.round_qty_down(quantity);
+        if qty <= 0.0 {
+            return Err("cantidad de protección 0 tras redondear".to_string());
+        }
+        let quantity_str = rule.format_qty(qty);
+        let price_str = rule.format_price(stop_price);
+        let client_order_id = Uuid::new_v4().to_string();
+        let order = self
+            .broker
+            .place_stop_loss(symbol, &quantity_str, &price_str, &client_order_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        if let Err(error) = self
+            .store
+            .set_protection(symbol, &order.order_id, stop_price)
+            .await
+        {
+            self.bus.emit(
+                Agent::SellMonitor,
+                EventLevel::Error,
+                Event::AgentError {
+                    context: format!(
+                        "ventas: guardar protección nativa de {symbol} en {}",
+                        self.store.path().display()
+                    ),
+                    error,
+                },
+            );
+        }
+        self.bus.emit(
+            Agent::SellMonitor,
+            EventLevel::Info,
+            Event::ProtectionOrder {
+                symbol: symbol.to_string(),
+                order_id: order.order_id,
+                stop_price,
+                quantity: qty,
+                status: "colocada".to_string(),
+            },
+        );
+        Ok(())
     }
 
     async fn maybe_update_trailing(&self, position: &Position, price: f64) {
@@ -431,67 +606,154 @@ impl SellMonitorAgent {
                 position.symbol
             ));
         }
-        let free_balance = self
-            .broker
-            .free_balance(&position.base_asset)
-            .await
-            .map_err(|error| {
-                format!(
-                    "no se pudo consultar el saldo en {}: {error}",
-                    position.base_asset
-                )
-            })?;
-
-        // Nunca vender más de lo que el bot compró, aunque la wallet tenga saldo previo.
-        let usable = position.quantity.min(free_balance);
-        let qty_rounded = rule.round_qty_down(usable);
-        if qty_rounded <= 0.0 {
-            return Err(format!(
-                "saldo disponible insuficiente en {} (libre={free_balance}, posición={})",
-                position.base_asset, position.quantity
-            ));
-        }
-        if rule.min_qty > 0.0 && qty_rounded < rule.min_qty {
-            return Err(format!(
-                "cantidad a vender {qty_rounded} menor que el mínimo del par {}",
-                rule.min_qty
-            ));
-        }
-        let estimated_notional = qty_rounded * trigger_price;
-        if estimated_notional < rule.min_notional {
-            return Err(format!(
-                "nocional a vender {estimated_notional:.2} menor que el mínimo {} (posible polvo)",
-                rule.min_notional
-            ));
-        }
-
-        let quantity_str = rule.format_qty(qty_rounded);
-        let quantity = quantity_str.parse::<f64>().unwrap_or(qty_rounded);
-        if quantity <= 0.0 {
-            return Err("cantidad a vender inválida".to_string());
-        }
-
-        self.bus.emit(
-            Agent::SellMonitor,
-            EventLevel::Warn,
-            Event::SellTriggered {
-                symbol: position.symbol.clone(),
-                reason,
-                trigger_price,
-                quantity,
-            },
-        );
-
-        let client_order_id = if cfg.trading_mode == TradingMode::Live {
-            Uuid::new_v4().to_string()
+        // En live la orden stopLoss bloquea el activo base. Antes de cancelarla se consulta:
+        // si ya saltó en el exchange, se contabiliza su fill real en vez de intentar vender
+        // otra vez (la orden ya no se puede cancelar y el saldo libre puede ser cero).
+        let mut native_fill = None;
+        if cfg.trading_mode == TradingMode::Live {
+            if let Some(order_id) = position
+                .protection_order_id
+                .as_deref()
+                .filter(|id| !id.trim().is_empty())
+            {
+                match self
+                    .broker
+                    .protection_status(&position.symbol, order_id, trigger_price)
+                    .await
+                {
+                    Ok(ProtectionStatus::Filled(fill)) => {
+                        if let Err(error) = self.store.clear_protection(&position.symbol).await {
+                            self.bus.emit(
+                                Agent::SellMonitor,
+                                EventLevel::Error,
+                                Event::AgentError {
+                                    context: format!(
+                                        "ventas: borrar protección nativa ejecutada de {} en {}",
+                                        position.symbol,
+                                        self.store.path().display()
+                                    ),
+                                    error,
+                                },
+                            );
+                        }
+                        self.bus.emit(
+                            Agent::SellMonitor,
+                            EventLevel::Info,
+                            Event::ProtectionOrder {
+                                symbol: position.symbol.clone(),
+                                order_id: order_id.to_string(),
+                                stop_price: position.protection_price.unwrap_or(position.stop_loss),
+                                quantity: fill.executed_qty,
+                                status: "ejecutada".to_string(),
+                            },
+                        );
+                        native_fill = Some(fill);
+                    }
+                    Ok(ProtectionStatus::Inactive) => {
+                        if let Err(error) = self.store.clear_protection(&position.symbol).await {
+                            self.bus.emit(
+                                Agent::SellMonitor,
+                                EventLevel::Error,
+                                Event::AgentError {
+                                    context: format!(
+                                        "ventas: borrar protección nativa inactiva de {} en {}",
+                                        position.symbol,
+                                        self.store.path().display()
+                                    ),
+                                    error,
+                                },
+                            );
+                        }
+                    }
+                    Ok(ProtectionStatus::Open) => {
+                        self.cancel_native_protection(cfg, position).await?;
+                    }
+                    Err(error) => {
+                        return Err(format!(
+                            "no se pudo consultar la protección nativa {order_id} de {}: {error}",
+                            position.symbol
+                        ));
+                    }
+                }
+            }
         } else {
-            format!("bs-{}", Uuid::new_v4().simple())
+            self.cancel_native_protection(cfg, position).await?;
+        }
+
+        let fill = if let Some(fill) = native_fill {
+            self.bus.emit(
+                Agent::SellMonitor,
+                EventLevel::Warn,
+                Event::SellTriggered {
+                    symbol: position.symbol.clone(),
+                    reason,
+                    trigger_price,
+                    quantity: fill.executed_qty,
+                },
+            );
+            fill
+        } else {
+            let free_balance = self
+                .broker
+                .free_balance(&position.base_asset)
+                .await
+                .map_err(|error| {
+                    format!(
+                        "no se pudo consultar el saldo en {}: {error}",
+                        position.base_asset
+                    )
+                })?;
+
+            // Nunca vender más de lo que el bot compró, aunque la wallet tenga saldo previo.
+            let usable = position.quantity.min(free_balance);
+            let qty_rounded = rule.round_qty_down(usable);
+            if qty_rounded <= 0.0 {
+                return Err(format!(
+                    "saldo disponible insuficiente en {} (libre={free_balance}, posición={})",
+                    position.base_asset, position.quantity
+                ));
+            }
+            if rule.min_qty > 0.0 && qty_rounded < rule.min_qty {
+                return Err(format!(
+                    "cantidad a vender {qty_rounded} menor que el mínimo del par {}",
+                    rule.min_qty
+                ));
+            }
+            let estimated_notional = qty_rounded * trigger_price;
+            if estimated_notional < rule.min_notional {
+                return Err(format!(
+                    "nocional a vender {estimated_notional:.2} menor que el mínimo {} (posible polvo)",
+                    rule.min_notional
+                ));
+            }
+
+            let quantity_str = rule.format_qty(qty_rounded);
+            let quantity = quantity_str.parse::<f64>().unwrap_or(qty_rounded);
+            if quantity <= 0.0 {
+                return Err("cantidad a vender inválida".to_string());
+            }
+
+            self.bus.emit(
+                Agent::SellMonitor,
+                EventLevel::Warn,
+                Event::SellTriggered {
+                    symbol: position.symbol.clone(),
+                    reason,
+                    trigger_price,
+                    quantity,
+                },
+            );
+
+            let client_order_id = if cfg.trading_mode == TradingMode::Live {
+                Uuid::new_v4().to_string()
+            } else {
+                format!("bs-{}", Uuid::new_v4().simple())
+            };
+            self.broker
+                .sell_market(&position.symbol, &quantity_str, &client_order_id)
+                .await
+                .map_err(|error| format!("la orden falló: {error}"))?
         };
-        let fill = self
-            .broker
-            .sell_market(&position.symbol, &quantity_str, &client_order_id)
-            .await
-            .map_err(|error| format!("la orden falló: {error}"))?;
         if !fill.executed_qty.is_finite()
             || fill.executed_qty <= 0.0
             || !fill.avg_price.is_finite()
@@ -564,6 +826,29 @@ impl SellMonitorAgent {
                     exit_order_id: fill.order_id.clone(),
                 },
             );
+            if cfg.trading_mode == TradingMode::Live {
+                if let Err(error) = self
+                    .place_native_protection(
+                        &position.symbol,
+                        remaining_quantity,
+                        rule.round_price(position.stop_loss),
+                        rule,
+                    )
+                    .await
+                {
+                    self.bus.emit(
+                        Agent::SellMonitor,
+                        EventLevel::Warn,
+                        Event::AgentError {
+                            context: format!(
+                                "protección nativa tras venta parcial de {}: se reintentará en el próximo tick",
+                                position.symbol
+                            ),
+                            error,
+                        },
+                    );
+                }
+            }
             return Ok(report);
         }
 
@@ -815,6 +1100,8 @@ mod tests {
             entry_slippage_pct: 0.0,
             entry_spread_pct: 0.1,
             entry_reference_price: 100.0,
+            protection_order_id: None,
+            protection_price: None,
         }
     }
 
@@ -1043,6 +1330,296 @@ mod tests {
             fill.client_order_id = client_order_id.to_string();
             Ok(fill)
         }
+    }
+
+    struct PartialBroker {
+        fill_quantity: f64,
+        sell_error: Option<String>,
+        sold: Arc<Mutex<Vec<(String, String)>>>,
+    }
+
+    #[async_trait]
+    impl Broker for PartialBroker {
+        async fn balances(
+            &self,
+        ) -> Result<std::collections::BTreeMap<String, f64>, crate::exchange::ExchangeError>
+        {
+            Ok(std::collections::BTreeMap::new())
+        }
+        async fn free_balance(&self, _asset: &str) -> Result<f64, crate::exchange::ExchangeError> {
+            Ok(1.0)
+        }
+        async fn buy_market(
+            &self,
+            _symbol: &str,
+            _quantity: &str,
+            _client_order_id: &str,
+            _limits: crate::exchange::BuyLimits,
+        ) -> Result<Fill, crate::exchange::ExchangeError> {
+            Err(crate::exchange::ExchangeError::State(
+                "no usado en la prueba".to_string(),
+            ))
+        }
+        async fn sell_market(
+            &self,
+            symbol: &str,
+            quantity: &str,
+            client_order_id: &str,
+        ) -> Result<Fill, crate::exchange::ExchangeError> {
+            self.sold
+                .lock()
+                .unwrap()
+                .push((symbol.to_string(), quantity.to_string()));
+            if let Some(error) = &self.sell_error {
+                return Err(crate::exchange::ExchangeError::Http(error.clone()));
+            }
+            let mut fill = exit_fill(self.fill_quantity, 95.0, 0.095);
+            fill.client_order_id = client_order_id.to_string();
+            Ok(fill)
+        }
+    }
+
+    #[tokio::test]
+    async fn partial_fill_keeps_remaining_position_and_records_reduction() {
+        let root =
+            std::env::temp_dir().join(format!("pulso-sell-partial-{}", Uuid::new_v4().simple()));
+        let store = Arc::new(
+            PositionStore::load(root.join("positions.json"))
+                .await
+                .expect("store de prueba"),
+        );
+        store.insert(sample_position(2.0)).await.expect("posición");
+        let mut rule = sample_rule();
+        rule.step_size = "0.1".to_string();
+        rule.min_qty = 0.1;
+        let mut rules = HashMap::new();
+        rules.insert("TEST-USDC".to_string(), rule);
+        let cfg: SharedConfig = Arc::new(RwLock::new(Config::default()));
+        let (bus, mut events_rx) = EventBus::new(64);
+        let sold = Arc::new(Mutex::new(Vec::new()));
+        let agent = SellMonitorAgent::new(
+            cfg.clone(),
+            Arc::new(FakeMarket),
+            Arc::new(PartialBroker {
+                fill_quantity: 0.4,
+                sell_error: None,
+                sold: sold.clone(),
+            }),
+            store.clone(),
+            Arc::new(ExchangeInfo {
+                rules: rules.clone(),
+            }),
+            bus.clone(),
+            RiskHandle::in_memory(),
+        );
+        let position = store.snapshot().await.remove(0);
+        let cfg_snapshot = cfg.read().await.clone();
+        let report = agent
+            .execute_close(&cfg_snapshot, &position, 95.0, ExitReason::Manual)
+            .await
+            .expect("venta parcial");
+        assert!((report.quantity_sold - 0.4).abs() < 1e-12);
+        assert!((report.remaining_quantity - 0.6).abs() < 1e-12);
+        let remaining = store.snapshot().await;
+        assert_eq!(remaining.len(), 1, "la posición debe conservarse");
+        assert!((remaining[0].quantity - 0.6).abs() < 1e-12);
+        assert!((remaining[0].quote_invested - 100.05 * 0.6).abs() < 1e-9);
+        assert!((remaining[0].entry_fee_quote - 0.05 * 0.6).abs() < 1e-9);
+        let expected_net = (95.0 - 100.0) * 0.4 - 0.02 - 0.095;
+        assert!((report.net_pnl_quote - expected_net).abs() < 1e-9);
+        let expected_pct = expected_net / (100.05 * 0.4) * 100.0;
+        assert!((report.net_pnl_pct - expected_pct).abs() < 1e-9);
+        // El vigilante pide vender toda la posición; el broker solo ejecuta 0,4.
+        assert_eq!(
+            *sold.lock().unwrap(),
+            vec![("TEST-USDC".to_string(), "1".to_string())]
+        );
+        let mut saw_reduced = false;
+        let mut saw_closed = false;
+        while let Ok(event) = events_rx.try_recv() {
+            match event.event {
+                Event::PositionReduced {
+                    remaining_quantity, ..
+                } => {
+                    saw_reduced = true;
+                    assert!((remaining_quantity - 0.6).abs() < 1e-12);
+                }
+                Event::PositionClosed { .. } => saw_closed = true,
+                _ => {}
+            }
+        }
+        assert!(saw_reduced, "falta PositionReduced");
+        assert!(
+            !saw_closed,
+            "no debe emitirse PositionClosed con posición restante"
+        );
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    #[tokio::test]
+    async fn sell_error_keeps_position_unchanged_without_reduction_events() {
+        let root =
+            std::env::temp_dir().join(format!("pulso-sell-error-{}", Uuid::new_v4().simple()));
+        let store = Arc::new(
+            PositionStore::load(root.join("positions.json"))
+                .await
+                .expect("store de prueba"),
+        );
+        store.insert(sample_position(2.0)).await.expect("posición");
+        let mut rules = HashMap::new();
+        rules.insert("TEST-USDC".to_string(), sample_rule());
+        let cfg: SharedConfig = Arc::new(RwLock::new(Config::default()));
+        let (bus, mut events_rx) = EventBus::new(64);
+        let agent = SellMonitorAgent::new(
+            cfg.clone(),
+            Arc::new(FakeMarket),
+            Arc::new(PartialBroker {
+                fill_quantity: 0.0,
+                sell_error: Some("timeout de red".to_string()),
+                sold: Arc::new(Mutex::new(Vec::new())),
+            }),
+            store.clone(),
+            Arc::new(ExchangeInfo { rules }),
+            bus,
+            RiskHandle::in_memory(),
+        );
+        let position = store.snapshot().await.remove(0);
+        let cfg_snapshot = cfg.read().await.clone();
+        let error = agent
+            .execute_close(&cfg_snapshot, &position, 95.0, ExitReason::StopLoss)
+            .await
+            .expect_err("la venta debe fallar");
+        assert!(error.contains("timeout de red"), "error={error}");
+        let positions = store.snapshot().await;
+        assert_eq!(positions.len(), 1);
+        assert!((positions[0].quantity - 1.0).abs() < 1e-12);
+        let mut saw_reduced_or_closed = false;
+        while let Ok(event) = events_rx.try_recv() {
+            if matches!(
+                event.event,
+                Event::PositionReduced { .. } | Event::PositionClosed { .. }
+            ) {
+                saw_reduced_or_closed = true;
+            }
+        }
+        assert!(!saw_reduced_or_closed);
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    struct NativeFilledBroker {
+        sold: Arc<Mutex<Vec<(String, String)>>>,
+    }
+
+    #[async_trait]
+    impl Broker for NativeFilledBroker {
+        async fn balances(
+            &self,
+        ) -> Result<std::collections::BTreeMap<String, f64>, crate::exchange::ExchangeError>
+        {
+            Ok(std::collections::BTreeMap::new())
+        }
+        async fn free_balance(&self, _asset: &str) -> Result<f64, crate::exchange::ExchangeError> {
+            Ok(0.0)
+        }
+        async fn buy_market(
+            &self,
+            _symbol: &str,
+            _quantity: &str,
+            _client_order_id: &str,
+            _limits: crate::exchange::BuyLimits,
+        ) -> Result<Fill, crate::exchange::ExchangeError> {
+            Err(crate::exchange::ExchangeError::State(
+                "no usado en la prueba".to_string(),
+            ))
+        }
+        async fn sell_market(
+            &self,
+            symbol: &str,
+            quantity: &str,
+            _client_order_id: &str,
+        ) -> Result<Fill, crate::exchange::ExchangeError> {
+            self.sold
+                .lock()
+                .unwrap()
+                .push((symbol.to_string(), quantity.to_string()));
+            Err(crate::exchange::ExchangeError::State(
+                "no se debe vender si el stopLoss nativo ya se ejecutó".to_string(),
+            ))
+        }
+        async fn protection_status(
+            &self,
+            _symbol: &str,
+            _order_id: &str,
+            _reference_price: f64,
+        ) -> Result<crate::exchange::ProtectionStatus, crate::exchange::ExchangeError> {
+            Ok(crate::exchange::ProtectionStatus::Filled(exit_fill(
+                1.0, 90.0, 0.09,
+            )))
+        }
+    }
+
+    #[tokio::test]
+    async fn native_stop_fill_is_accounted_without_selling_again() {
+        let root =
+            std::env::temp_dir().join(format!("pulso-sell-native-{}", Uuid::new_v4().simple()));
+        let store = Arc::new(
+            PositionStore::load(root.join("positions.json"))
+                .await
+                .expect("store de prueba"),
+        );
+        let mut position = sample_position(2.0);
+        position.protection_order_id = Some("stop-native-1".to_string());
+        position.protection_price = Some(90.0);
+        store.insert(position.clone()).await.expect("posición");
+        let mut rules = HashMap::new();
+        rules.insert("TEST-USDC".to_string(), sample_rule());
+        let config = Config {
+            trading_mode: TradingMode::Live,
+            ..Config::default()
+        };
+        let cfg: SharedConfig = Arc::new(RwLock::new(config));
+        let (bus, mut events_rx) = EventBus::new(64);
+        let sold = Arc::new(Mutex::new(Vec::new()));
+        let agent = SellMonitorAgent::new(
+            cfg.clone(),
+            Arc::new(FakeMarket),
+            Arc::new(NativeFilledBroker { sold: sold.clone() }),
+            store.clone(),
+            Arc::new(ExchangeInfo { rules }),
+            bus,
+            RiskHandle::in_memory(),
+        );
+        let cfg_snapshot = cfg.read().await.clone();
+        let report = agent
+            .execute_close(&cfg_snapshot, &position, 90.0, ExitReason::StopLoss)
+            .await
+            .expect("cierre contabilizando el stopLoss nativo");
+        assert!((report.quantity_sold - 1.0).abs() < 1e-12);
+        assert!(report.remaining_quantity <= 1e-12);
+        assert!((report.exit_price - 90.0).abs() < 1e-12);
+        assert!((report.net_pnl_quote - (-10.14)).abs() < 1e-9);
+        assert!(store.snapshot().await.is_empty());
+        assert!(
+            sold.lock().unwrap().is_empty(),
+            "no debe lanzar otra venta a mercado"
+        );
+        let mut saw_native = false;
+        let mut saw_closed = false;
+        while let Ok(event) = events_rx.try_recv() {
+            match event.event {
+                Event::ProtectionOrder { status, .. } if status == "ejecutada" => {
+                    saw_native = true;
+                }
+                Event::PositionClosed {
+                    exit_reason: ExitReason::StopLoss,
+                    ..
+                } => saw_closed = true,
+                _ => {}
+            }
+        }
+        assert!(saw_native, "falta el evento de protección ejecutada");
+        assert!(saw_closed, "falta PositionClosed");
+        let _ = tokio::fs::remove_dir_all(&root).await;
     }
 
     #[tokio::test]
