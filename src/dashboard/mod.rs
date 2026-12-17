@@ -3476,7 +3476,7 @@ fn build_position_views(state: &DashboardState) -> Vec<PositionView> {
             }
         })
         .collect();
-    views.sort_by(|a, b| b.opened_at.cmp(&a.opened_at));
+    views.sort_by_key(|a| std::cmp::Reverse(a.opened_at));
     views
 }
 
